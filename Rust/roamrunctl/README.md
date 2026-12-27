@@ -16,6 +16,9 @@ Windows, and macOS. The machine running it needs neither RoamRun nor Xcode. It h
 
 ## Requirements
 
+For direct device control this patched build also supports [ZeroTier](#direct-device-control-over-zerotier).
+The Tailscale instructions below remain the default.
+
 - [Tailscale](https://tailscale.com) installed and connected on the machines and device involved.
   Commands use Tailscale node names, as shown by `tailscale status`, not the device's name in
   iOS Settings. When a command involves several machines, they must be able to reach each other
@@ -132,6 +135,102 @@ terminal, not through an AI agent.** The examples use these names; replace them 
 | `home-pc` | the Tailscale name of a machine on the device's Wi-Fi |
 | `cloud-pc` | the Tailscale name of a machine somewhere else |
 | `phone` | the name this machine gives the paired device (set with `--as`) |
+
+## Direct device control over ZeroTier
+
+This local extension to 0.15.0 applies to the standalone `roamrunctl` on both
+computers. Check for `pair check --help` in your build. A standard release
+does not include these flags. Build in `Rust/roamrunctl` with
+`cargo build --locked --release` using the pinned toolchain.
+
+Use an existing, trusted private ZeroTier network with stable, unique RFC1918
+IPv4 assignments on one subnet. Verify assignments and authorized membership
+in your controller. The profile pins the OS interface and addresses and the
+computers authenticate one another. The CLI does not query the controller,
+join a network, or change firewall rules. The controller must prevent IP
+spoofing. Keep the network active throughout pairing and subsequent use.
+
+### When the phone is on a different LAN
+
+The **host** (for example a Windows PC) keeps the Apple pairing. The
+**introducer** can be a Mac, Linux or Windows computer with the patched CLI,
+on the phone's multicast LAN. Ethernet on the same LAN works if Bonjour and
+unicast are allowed. No Xcode, signing account, USB cable or background service
+is needed there. The phone needs an existing pairing so it advertises its
+device service. Keep existing Xcode trust. The phone must have Wi-Fi, ZeroTier
+and Developer Mode on. Check the phone's current Wi-Fi IPv4 as well as its
+ZeroTier IPv4. They serve different purposes.
+
+1. In a user-private directory on each computer, generate a **different**
+   introduction identity. The program refuses to overwrite an existing file.
+   Windows inherits directory permissions, so use a folder accessible only
+   to your account. On Unix the key file uses mode 0600. Keep each private
+   file on its own computer. Exchange only the printed public keys using a
+   trusted channel and verify them before setting up the profile.
+
+```sh
+# On the host
+roamrunctl pair identity --out host.key
+# On the introducer
+roamrunctl pair identity --out near.key
+```
+
+2. Use the same `pair.json` on both computers. Replace all example values.
+   Use the Windows adapter's friendly name or the macOS/Linux interface
+   name that owns the managed address. Short aliases start with a lowercase
+   letter and use lowercase letters, digits or hyphens, up to 48 characters.
+
+```json
+{
+  "host": {"name":"desk","ip":"10.12.0.10","interface":"ZeroTier One [example]","public":"HOST_PUBLIC_KEY"},
+  "introducer": {"name":"near","ip":"10.12.0.20","interface":"feth1234","public":"NEAR_PUBLIC_KEY"},
+  "device": {"name":"phone","ip":"10.12.0.30","lan":"192.168.1.40"}
+}
+```
+
+3. Check both local configurations. These commands do not start a listener,
+   probe another machine or check the firewall. Unset `ROAMRUNCTL_PROXY`.
+
+```sh
+# Host
+roamrunctl pair check --role host --zerotier pair.json --identity host.key
+# Introducer
+roamrunctl pair check --role introducer --zerotier pair.json --identity near.key
+```
+
+4. For a live attempt, run both commands in owner-controlled terminals.
+   Do not capture the output in agent logs. The introducer needs TCP access to
+   the host's ZeroTier address on 41830 and one dynamic port. The phone needs
+   its LAN path to a dynamic TCP port on the introducer and mDNS (UDP 5353).
+   The host must reach the phone directly on its ZeroTier pairing and tunnel
+   ports. No Internet-facing ports or intermediate broker are required.
+
+```sh
+# Host
+roamrunctl pair control --with near --as phone --zerotier pair.json --identity host.key
+# Introducer
+roamrunctl pair introduce --host desk --to phone --zerotier pair.json --identity near.key
+```
+
+On the iPhone choose the host alias under **Settings → Privacy & Security →
+Developer Mode**. Enter the code shown only on the host. The host checks a
+direct connection before saving. Wait for a successful save before closing the
+terminals. If pairing fails after phone contact, check both sides for partial
+trust before considering another attempt. The host can add `--passphrase`.
+After success the introducer can go offline. Use the saved local device name
+for commands or stdio MCP. Keep the managed phone IP stable. Tailscale signer
+discovery in device listings remains separate and can report a warning.
+
+### When the host is on the phone's LAN
+
+Omit the `introducer` object and `host.public`. No introduction keys are
+needed. The host advertises on the phone's LAN itself. This mode also works
+for a first pairing. The saved address is still the phone's ZeroTier IP.
+
+```sh
+roamrunctl pair check --role local --zerotier pair.json
+roamrunctl pair control --to phone --zerotier pair.json
+```
 
 ### A: on the device's Wi-Fi
 

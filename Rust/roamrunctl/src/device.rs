@@ -314,7 +314,7 @@ fn open(saved: &Saved) -> Result<Device, String> {
             Err(why) => { first.get_or_insert(why); }
         }
     }
-    Err(first.unwrap_or_else(|| format!("{} ({}) doesn't answer: is it on Wi‑Fi, unlocked once since it started, and connected in Tailscale? (on cellular alone it refuses) If it restarted since it was saved, its pairing port may have moved out of reach: pair again", saved.name, saved.ip)))
+    Err(first.unwrap_or_else(|| format!("{} ({}) doesn't answer: is it on Wi‑Fi, unlocked once since it started, and connected to the private network? (on cellular alone it refuses) If it restarted since it was saved, its pairing port may have moved out of reach: pair again", saved.name, saved.ip)))
 }
 
 /// In what is said where the machine that keeps a key didn't sign.

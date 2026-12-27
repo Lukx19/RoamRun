@@ -17,6 +17,7 @@ mod remote;
 mod tailscale;
 mod view;
 mod wire;
+mod zerotier;
 
 use clap::{Args, Parser, Subcommand};
 use lines::{Device, Offer, DEVICE_KEYS};
@@ -188,14 +189,28 @@ impl Relayed {
 
 #[derive(Subcommand)]
 enum Pair {
+    /// Check the local ZeroTier profile, key and routes without pairing or probing peers
+    Check {
+        #[arg(long, value_enum)]
+        role: zerotier::Role,
+        #[command(flatten)]
+        network: zerotier::Options,
+    },
+    /// Create a private ZeroTier introduction key and print only its public key
+    Identity {
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// Stand in on this LAN for the offer to pair of a machine elsewhere (the host: a far Mac, or a machine with roamrunctl) — with Xcode, or for device control, as it asks — and carry the device's connection to it
     Introduce(Introduce),
     /// Have this machine hold a pairing of its own with a device: one on this Wi‑Fi (--to), or one it isn't near, which the machine named with --with introduces
     Control {
-        /// A device on this machine's Wi‑Fi, by its Tailscale name: paired here and now
+        #[command(flatten)]
+        network: zerotier::Options,
+        /// A device on this machine's Wi‑Fi, by its Tailscale name or ZeroTier alias: paired here and now
         #[arg(long, conflicts_with = "with")]
         to: Option<String>,
-        /// The Tailscale name of the machine that introduces a device this one isn't near (or of the device itself, with the Introducer app)
+        /// The ZeroTier alias or Tailscale name of the machine that introduces a device this one isn't near (or of the device itself, with the Introducer app)
         #[arg(long)]
         with: Option<String>,
         /// The name to save the device under here
@@ -209,10 +224,12 @@ enum Pair {
 
 #[derive(Args)]
 struct Introduce {
-    /// The Tailscale name of the machine that will hold the pairing (the host)
+    #[command(flatten)]
+    network: zerotier::Options,
+    /// The ZeroTier alias or Tailscale name of the machine that will hold the pairing (the host)
     #[arg(long)]
     host: String,
-    /// The device's Tailscale name
+    /// The device's Tailscale name or ZeroTier alias
     #[arg(long)]
     to: String,
     /// The host's offer, from `roamrun pair xcode` there (else asked of it: `roamrun pair xcode --with <this machine>`)
@@ -262,10 +279,19 @@ fn main() {
         std::process::exit(2);
     }
     let args = match cli.command {
+        Command::Pair { command: Pair::Check { role, network } } => match network.load(role) {
+            Ok(Some(_)) => { note!("ZeroTier profile and local routes checked. No peer contacted."); return }
+            Ok(None) => { note!("pair check requires --zerotier <profile>"); std::process::exit(2) }
+            Err(why) => { note!("roamrunctl: {why}"); std::process::exit(1) }
+        },
+        Command::Pair { command: Pair::Identity { out } } => match zerotier::identity(&out) {
+            Ok(public) => { let _ = writeln!(std::io::stdout(), "{public}"); return }
+            Err(why) => { note!("roamrunctl: {why}"); std::process::exit(1) }
+        },
         Command::Pair { command: Pair::Introduce(args) } => args,
-        Command::Pair { command: Pair::Control { to, with, name, passphrase } } => match match (to, with) {
-            (Some(to), _) => hold::here(&to, name, passphrase),
-            (None, Some(with)) => hold::run(&with, name, passphrase),
+        Command::Pair { command: Pair::Control { to, with, name, passphrase, network } } => match match (to, with) {
+            (Some(to), _) => hold::here(&to, name, passphrase, network),
+            (None, Some(with)) => hold::run(&with, name, passphrase, network),
             (None, None) => Err("which device: --to <its Tailscale name> for one on this Wi‑Fi, or --with <the machine beside it>".into()),
         } {
             Ok(said) => { let _ = writeln!(std::io::stdout(), "{said}"); return }
@@ -300,11 +326,25 @@ fn introduce(a: Introduce) -> Result<(Option<String>, bool), String> {
     if a.offer.is_none() && a.deadline > 300 {
         return Err("--deadline is 300 s at most when the host is asked for its offer (as long as RoamRun's own `pair introduce` waits; that machine waits little longer)".into());
     }
-    let status = (a.far_ip.is_none() || a.device_ip.is_none()).then(tailscale::status).transpose()?;
-    let far = lookup(&status, &a.host, a.far_ip, None)?;
-    let device = lookup(&status, &a.to, a.device_ip, a.device_ip)?;
+    let zt = a.network.load(zerotier::Role::Introducer)?;
+    if zt.is_some() && (a.offer.is_some() || a.far_ip.is_some() || a.device_ip.is_some() || a.service != HOST_SERVICE) {
+        return Err("ZeroTier requires a live device control offer with no address or service overrides".into());
+    }
+    let status = (zt.is_none() && (a.far_ip.is_none() || a.device_ip.is_none())).then(tailscale::status).transpose()?;
+    let (far, device) = match &zt {
+        Some(z) => (z.peer(&a.host)?, z.device(&a.to)?),
+        None => (lookup(&status, &a.host, a.far_ip, None)?, lookup(&status, &a.to, a.device_ip, a.device_ip)?),
+    };
     let own = status.as_ref().map_or("<this machine's Tailscale name>", |s| short(&s.this.dns_name)).to_string();
-    let (mut lan, mut local, mut also) = place(&device, a.on)?;
+    let on = match &zt {
+        Some(z) => {
+            let local = z.lan()?;
+            if a.on.is_some_and(|ip| ip != local) { return Err("--on differs from the direct phone route".into()) }
+            Some(local)
+        }
+        None => a.on,
+    };
+    let (mut lan, mut local, mut also) = place(&device, on)?;
     say!("this machine {local}; device {} at {lan}; the host {} at {}", device.dns, far.dns, far.ip);
 
     let mut wire = None;
@@ -313,11 +353,20 @@ fn introduce(a: Introduce) -> Result<(Option<String>, bool), String> {
     let offer_line = match a.offer.clone() {
         Some(line) => line,
         None => {
-            say!("asking {} for its offer (there: roamrun pair xcode --with {own}, or pair control --with {own} for device control — `roamrunctl pair control --with {own}` where it has no RoamRun)", far.dns);
+            if let Some(z) = &zt {
+                say!("asking {} for its ZeroTier device control offer (there: roamrunctl pair control --with {} --zerotier <profile> --identity <host-key>)", far.dns, z.own().name);
+            } else {
+                say!("asking {} for its offer (there: roamrun pair xcode --with {own}, or pair control --with {own} for device control — `roamrunctl pair control --with {own}` where it has no RoamRun)", far.dns);
+            }
             let until = Instant::now() + Duration::from_secs(600);
             loop {
                 let left = until.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
                 let mut w = wire::Wire::connect(far.ip, left).ok_or("the host isn't waiting (port 41830)")?;
+                if let Some(z) = &zt {
+                    z.check()?;
+                    if w.local_ip()? != z.own().ip { return Err("unexpected ZeroTier source address".into()) }
+                    z.secure(&mut w)?;
+                }
                 // Gone before it was asked is gone before it answered: tried again, as RoamRun does.
                 let answer = match w.send("offer?").map_err(|_| wire::CLOSED.to_string()).and_then(|_| w.read(left)) {
                     Ok(answer) => answer,
@@ -329,7 +378,7 @@ fn introduce(a: Introduce) -> Result<(Option<String>, bool), String> {
                     Err(why) => return Err(why),
                 };
                 match answer.split_once(' ') {
-                    Some(("offer", line)) => {
+                    Some(("offer", line)) if zt.is_none() => {
                         wire = Some(w);
                         break line.to_string();
                     }
@@ -366,6 +415,10 @@ fn introduce(a: Introduce) -> Result<(Option<String>, bool), String> {
             }
         }
     };
+    if let Some(z) = &zt {
+        z.check()?;
+        if z.lan()? != local || place(&device, on)? != (lan, local, also.clone()) { return Err("LAN changed during introduction".into()) }
+    }
     // The wait for an offer may have been ten minutes: whose the far Mac's address is, and where
     // the device is, are asked again before anything is announced, as RoamRun does.
     if let (Some(w), Some(_)) = (wire.as_mut(), &status) {
@@ -414,7 +467,7 @@ fn introduce(a: Introduce) -> Result<(Option<String>, bool), String> {
         return Err(if wire.is_none() {
             format!("{} isn't waiting to pair on port {} any more (or can't be reached): there, press Pair Nearby Device again and run `roamrun pair xcode` for a new line", far.dns, offer.port)
         } else {
-            format!("{} answers, but its pairing port {} can't be reached from here: Tailscale's rules or that machine's firewall don't let this machine in on that port (with Xcode there: press Pair Nearby Device again first)", far.dns, offer.port)
+            format!("{} answers, but its pairing port {} can't be reached from here: network rules or that machine's firewall don't let this machine in on that port (with Xcode there: press Pair Nearby Device again first)", far.dns, offer.port)
         });
     }
 
@@ -717,7 +770,7 @@ async fn session(plan: Plan, far_link: Option<&wire::Wire>, mut stopped: watch::
     let name = &plan.offer.txt["name"];
     say!("announced “{name}” ({}) on {}:{port}; taking connections from {} only.", announcement.fullname(), plan.local, plan.lan);
     say!("On the device: Settings › Privacy & Security › Developer Mode › Pair with “{name}”; type the code {}. {}s at most.",
-         if plan.control { "that shows here once it is picked" } else { "the host shows" }, plan.deadline);
+         if plan.control && !far_link.is_some_and(wire::Wire::signed) { "that shows here once it is picked" } else { "the host shows" }, plan.deadline);
     say!("Once paired the device lists it as “{}”.", plan.listed_as);
 
     let mut connected = false;

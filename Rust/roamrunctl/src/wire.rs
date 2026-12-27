@@ -15,6 +15,8 @@ const MAX_LINE: usize = 4096;
 /// One reader, whoever reads: what it has taken in ahead belongs to the next line read, as does
 /// a line begun when a read's time ran out.
 pub struct Wire {
+    tx: Option<crate::zerotier::Tx>,
+    rx: Option<Arc<Mutex<crate::zerotier::Rx>>>,
     stream: TcpStream,
     reader: Arc<Mutex<(BufReader<TcpStream>, Vec<u8>)>>,
 }
@@ -69,10 +71,26 @@ impl Wire {
 
     pub fn over(stream: TcpStream) -> Option<Wire> {
         let reader = Arc::new(Mutex::new((BufReader::new(stream.try_clone().ok()?), Vec::new())));
-        Some(Wire { stream, reader })
+        Some(Wire { stream, reader, tx: None, rx: None })
     }
 
+    pub fn authenticate(&mut self, tx: crate::zerotier::Tx, rx: crate::zerotier::Rx) {
+        self.tx = Some(tx);
+        self.rx = Some(Arc::new(Mutex::new(rx)));
+    }
+
+    pub fn local_ip(&self) -> Result<std::net::IpAddr, String> {
+        self.stream.local_addr().map(|a| a.ip()).map_err(|e| e.to_string())
+    }
+
+    pub fn signed(&self) -> bool { self.tx.is_some() }
+
     pub fn send(&mut self, text: &str) -> Result<(), String> {
+        let signed = self.tx.as_mut().map(|tx| tx.encode(text));
+        let text = signed.as_deref().unwrap_or(text);
+        if self.signed() && (text.len() > MAX_LINE || text.contains(['\n', '\r'])) {
+            return Err("invalid signed introduction line".into());
+        }
         self.stream.write_all(format!("{PREFIX}{text}\n").as_bytes()).and_then(|_| self.stream.flush()).map_err(|e| format!("the host went away ({e})"))
     }
 
@@ -104,6 +122,9 @@ impl Wire {
             });
         }
         let line = std::mem::take(line);
+        if let Some(rx) = &self.rx {
+            return words(&line).and_then(|s| rx.lock().ok()?.decode(&s)).ok_or_else(|| "invalid ZeroTier introduction signature".into());
+        }
         words(&line).ok_or_else(|| format!("the host said something else: {:?}", String::from_utf8_lossy(&line)))
     }
 
@@ -113,6 +134,7 @@ impl Wire {
     /// for device control the code and what was kept come this way. It holds the reader while it runs.
     pub fn watch(&self, over: Arc<AtomicBool>, mut said: impl FnMut(Option<String>) -> bool + Send + 'static) -> Option<std::thread::JoinHandle<()>> {
         let reader = self.reader.clone();
+        let rx = self.rx.clone();
         Some(std::thread::spawn(move || {
             let mut held = reader.lock().unwrap_or_else(|e| e.into_inner());
             let (reader, line) = &mut *held;
@@ -123,7 +145,10 @@ impl Wire {
             while !over.load(Ordering::Relaxed) {
                 match fill(reader, line) {
                     Ok(true) => {
-                        let words = words(&std::mem::take(line));
+                        let words = words(&std::mem::take(line)).and_then(|s| match &rx {
+                            Some(rx) => rx.lock().ok()?.decode(&s),
+                            None => Some(s),
+                        });
                         if !said(words.clone()) || words.is_none() {
                             return;
                         }
