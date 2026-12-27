@@ -1,5 +1,7 @@
 # roamrunctl
 
+For the discovery-only mode with no incoming TCP on the computers, use the [ZeroTier quick start](../../docs/zerotier.md). Run `pair start host` and `pair start near` only for a new pairing. Existing devices connect directly.
+
 <p align="center">English | <a href="https://github.com/mh-mobile/RoamRun/blob/main/Rust/roamrunctl/README.ja.md">日本語</a></p>
 
 `roamrunctl` is a command-line tool from [RoamRun](https://github.com/mh-mobile/RoamRun) for Linux,

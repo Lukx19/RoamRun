@@ -5,6 +5,8 @@ description: Use an iPhone or iPad from a Windows or Linux machine (or a Mac wit
 
 # roamrunctl
 
+For the discovery-only mode with no incoming TCP on the computers, use the [ZeroTier quick start](../../docs/zerotier.md). Run `pair start host` and `pair start near` only for a new pairing. Existing devices connect directly.
+
 For ZeroTier device control with the patched CLI, use
 [the local-key guide](../../Rust/roamrunctl/README.md#direct-device-control-over-zerotier).
 Check for `pair check --help` first. Use `pair check --role host` or

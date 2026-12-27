@@ -167,6 +167,19 @@ pub fn run(with: &str, name: Option<String>, sealed: bool, network: crate::zerot
     let passphrase = if sealed { Some(secret::passphrase("the pairing", true)?) } else { None };
     let host = host_id()?;
     let shown = lines::announced_name(&dns).ok_or("this machine's Tailscale name can't be shown on a device: rename it there")?;
+    if let Some(z) = zt.as_ref().filter(|z| z.relay().is_some()) {
+        // Outbound only. An unavailable rendezvous must never fall back to
+        // binding either of the legacy pairing ports on this computer.
+        note!("Waiting for the discovery computer through the private rendezvous.");
+        let mut link = crate::rendezvous::control(z, true)?;
+        z.secure(&mut link)?;
+        if link.read(LINE)? != "offer?" { return Err("expected an introduction".into()) }
+        link.send("device?")?;
+        let said = link.read(LINE)?;
+        let line = said.strip_prefix("device ").ok_or("expected device metadata")?;
+        return paired(link, with, &me, own, other.ip, line, name, passphrase.as_deref(), &host, &shown, Some(z))
+            .map_err(|why| match why { Stopped::Again(s) | Stopped::For(s) => s });
+    }
     let listener = TcpListener::bind((own, wire::PORT)).map_err(|e| if e.kind() == std::io::ErrorKind::AddrInUse {
         "something on this machine already waits for a pairing (RoamRun's app, or another roamrunctl): end that first".to_string()
     } else { format!("can't listen on {own}: {e}") })?;
@@ -236,16 +249,30 @@ fn paired(mut link: Wire, with: &str, me: &str, own: Ipv4Addr, only: Ipv4Addr, l
     let name = name.unwrap_or_else(|| if sent.peer == ITSELF { filed(short(&there.dns)) } else { filed(&sent.name) });
     // "exists" where the name is taken; a name that can't be one here isn't that.
     if let Err(why) = device::free(&name) { return refuse(&mut link, if why.contains("saved here already") { "exists" } else { "failed" }, why); }
-    let socket = TcpListener::bind((own, 0)).map_err(|e| Stopped::For(format!("can't listen on {own}: {e}")))?;
-    let port = socket.local_addr().map(|at| at.port()).unwrap_or(0);
-    let (pairing, advert) = match Pairing::listen_on(shown, MODEL, host, socket, &only.to_string()) {
+    let via_relay = zt.filter(|z| z.relay().is_some());
+    let transport = match via_relay {
+        Some(z) => {
+            let socket = crate::rendezvous::outbound(z).map_err(Stopped::For)?;
+            Pairing::from_outbound(shown, MODEL, host, socket)
+        }
+        None => {
+            let socket = TcpListener::bind((own, 0)).map_err(|e| Stopped::For(format!("can't listen on {own}: {e}")))?;
+            Pairing::listen_on(shown, MODEL, host, socket, &only.to_string())
+        }
+    };
+    let (pairing, advert) = match transport {
         Ok(listening) => listening,
         Err(why) => return refuse(&mut link, "failed", format!("couldn't listen for the device: {why}")),
     };
     let offer = match offer(&advert) { Ok(offer) => offer, Err(why) => return refuse(&mut link, "failed", why) };
     let attempt = uuid().map_err(Stopped::For)?;
     link.send(&format!("offer {offer}")).and_then(|()| link.send(&format!("attempt {attempt}"))).map_err(Stopped::For)?;
-    note!("{with} has this machine's offer, and carries the device's connection to TCP port {port} here (another each time: {with} has to be let in on it, and may try it once first). On the device: Settings › Privacy & Security › Developer Mode › “{shown}”, and type the code that shows here. It is given 5 minutes there.");
+    if via_relay.is_some() {
+        note!("{with} has the discovery offer. Both computers connected outbound.");
+    } else {
+        note!("{with} carries the pairing connection to TCP port {} here.", lines::offer(&offer).map_err(Stopped::For)?.port);
+    }
+    note!("On the device choose Settings › Privacy & Security › Developer Mode › “{shown}”. Enter the code shown here.");
     let pairing = Arc::new(pairing);
     let (told, waits) = waiting(&pairing);
     let until = Instant::now() + PAIRING;

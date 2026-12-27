@@ -13,6 +13,8 @@ mod secret;
 mod sign;
 mod lines;
 mod relay;
+mod rendezvous;
+mod discovery;
 mod remote;
 mod tailscale;
 mod view;
@@ -187,8 +189,31 @@ impl Relayed {
     }
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Side { Host, Near }
+
 #[derive(Subcommand)]
 enum Pair {
+    /// Start one outbound pairing. The nearby computer only publishes Bonjour.
+    Start {
+        #[arg(value_enum)]
+        side: Side,
+        #[arg(long, default_value = "pair.json")]
+        zerotier: std::path::PathBuf,
+        #[arg(long, default_value = "pair.key")]
+        identity: std::path::PathBuf,
+        /// Ask for a passphrase before pairing on the host
+        #[arg(long)]
+        passphrase: bool,
+    },
+    /// Run a private ZeroTier rendezvous on the server only
+    Rendezvous {
+        #[command(flatten)]
+        network: zerotier::Options,
+        /// Allow sequential manually initiated rounds instead of exiting after one
+        #[arg(long)]
+        serve: bool,
+    },
     /// Check the local ZeroTier profile, key and routes without pairing or probing peers
     Check {
         #[arg(long, value_enum)]
@@ -279,6 +304,21 @@ fn main() {
         std::process::exit(2);
     }
     let args = match cli.command {
+        Command::Pair { command: Pair::Start { side, zerotier, identity, passphrase } } => {
+            let network = zerotier::Options::session(zerotier, identity);
+            let result = start_session(side, network, passphrase);
+            match result {
+                Ok(said) => { if !said.is_empty() { note!("{said}"); } return }
+                Err(why) => { note!("roamrunctl: {why}"); std::process::exit(1) }
+            }
+        }
+        Command::Pair { command: Pair::Rendezvous { network, serve } } => {
+            let result = network.load(zerotier::Role::Relay)
+                .and_then(|route| route.ok_or_else(|| "pair rendezvous needs --zerotier".to_string()))
+                .and_then(|route| rendezvous::run(route, serve));
+            if let Err(why) = result { note!("roamrunctl: {why}"); std::process::exit(1) }
+            return;
+        }
         Command::Pair { command: Pair::Check { role, network } } => match network.load(role) {
             Ok(Some(_)) => { note!("ZeroTier profile and local routes checked. No peer contacted."); return }
             Ok(None) => { note!("pair check requires --zerotier <profile>"); std::process::exit(2) }
@@ -309,6 +349,24 @@ fn main() {
         Err(why) => {
             say!("{why}");
             std::process::exit(1);
+        }
+    }
+}
+
+fn start_session(side: Side, network: zerotier::Options, passphrase: bool) -> Result<String, String> {
+    let role = match side { Side::Host => zerotier::Role::Host, Side::Near => zerotier::Role::Introducer };
+    let route = network.load(role)?.ok_or("missing profile")?;
+    let phone = route.phone_name().to_owned();
+    match side {
+        Side::Host => hold::run(&route.near()?.name, Some(phone), passphrase, network),
+        Side::Near => {
+            if passphrase { return Err("--passphrase belongs on the host".into()) }
+            let (_, kept) = introduce(Introduce {
+                host: route.host().name.clone(), to: phone, network, offer: None, save_as: None,
+                deadline: 300, on: None, service: HOST_SERVICE.into(), far_ip: None, device_ip: None,
+            })?;
+            if !kept { return Err("pairing not confirmed".into()) }
+            Ok(String::new())
         }
     }
 }
@@ -347,6 +405,7 @@ fn introduce(a: Introduce) -> Result<(Option<String>, bool), String> {
     let (mut lan, mut local, mut also) = place(&device, on)?;
     say!("this machine {local}; device {} at {lan}; the host {} at {}", device.dns, far.dns, far.ip);
 
+    let via_relay = zt.as_ref().filter(|z| z.relay().is_some());
     let mut wire = None;
     // Device control: which of the far Mac's attempts this is, to ask it about afterwards.
     let mut attempt: Option<String> = None;
@@ -361,7 +420,10 @@ fn introduce(a: Introduce) -> Result<(Option<String>, bool), String> {
             let until = Instant::now() + Duration::from_secs(600);
             loop {
                 let left = until.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
-                let mut w = wire::Wire::connect(far.ip, left).ok_or("the host isn't waiting (port 41830)")?;
+                let mut w = match via_relay {
+                    Some(z) => rendezvous::control(z, false)?,
+                    None => wire::Wire::connect(far.ip, left).ok_or("the host isn't waiting (port 41830)")?,
+                };
                 if let Some(z) = &zt {
                     z.check()?;
                     if w.local_ip()? != z.own().ip { return Err("unexpected ZeroTier source address".into()) }
@@ -371,7 +433,7 @@ fn introduce(a: Introduce) -> Result<(Option<String>, bool), String> {
                 let answer = match w.send("offer?").map_err(|_| wire::CLOSED.to_string()).and_then(|_| w.read(left)) {
                     Ok(answer) => answer,
                     // Closed without a word: it couldn't tell whose this address is just then, and listens on.
-                    Err(why) if why == wire::CLOSED && Instant::now() < until => {
+                    Err(why) if via_relay.is_none() && why == wire::CLOSED && Instant::now() < until => {
                         std::thread::sleep(Duration::from_secs(2));
                         continue;
                     }
@@ -460,6 +522,16 @@ fn introduce(a: Introduce) -> Result<(Option<String>, bool), String> {
     }
     let service = if a.service.ends_with('.') { a.service.clone() } else { format!("{}.local.", a.service.trim_end_matches(".local")) };
     // Before anything is announced: the device would try a port nothing answers on.
+    if let Some(z) = via_relay {
+        // Publish only the configured rendezvous. Never serve a phone socket
+        // or connect to a network address selected by the host's offer.
+        if attempt.is_none() || offer.port != wire::PORT { return Err("unexpected relay offer".into()); }
+        let mut link = wire.ok_or("no authenticated discovery session")?;
+        let relay = z.relay().ok_or("missing rendezvous")?;
+        discovery::publish(z, &mut link, local, relay.ip, &offer, a.deadline)?;
+        say!("The host verified and saved the pairing.");
+        return Ok((None, true));
+    }
     if TcpStream::connect_timeout(&SocketAddr::from((far.ip, offer.port)), Duration::from_secs(5)).is_err() {
         if let Some(w) = wire.as_mut() {
             let _ = w.send("ended unreachable");

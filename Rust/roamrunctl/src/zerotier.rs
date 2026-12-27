@@ -19,6 +19,8 @@ pub struct Options {
     /// This computer's private introduction key (pair identity), for remote pairing only
     #[arg(long, requires = "zerotier", value_name = "FILE")]
     identity: Option<PathBuf>,
+    #[arg(skip)]
+    require_relay: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -44,6 +46,8 @@ struct Profile {
     host: Computer,
     introducer: Option<Computer>,
     device: Phone,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relay: Option<Computer>,
 }
 
 #[derive(clap::ValueEnum, PartialEq, Copy, Clone)]
@@ -51,6 +55,7 @@ pub enum Role {
     Host,
     Introducer,
     Local,
+    Relay,
 }
 
 pub struct Route {
@@ -103,7 +108,7 @@ fn secret(path: &Path) -> Result<SigningKey, String> {
 }
 
 impl Computer {
-    fn key(&self) -> Result<VerifyingKey, String> {
+    pub fn key(&self) -> Result<VerifyingKey, String> {
         self.public
             .as_ref()
             .and_then(|s| B64.decode(s).ok())
@@ -122,6 +127,14 @@ impl Computer {
 }
 
 impl Options {
+    pub fn session(path: PathBuf, identity: PathBuf) -> Self {
+        Self {
+            zerotier: Some(path),
+            identity: Some(identity),
+            require_relay: true,
+        }
+    }
+
     pub fn load(&self, role: Role) -> Result<Option<Route>, String> {
         let Some(path) = &self.zerotier else {
             return Ok(None);
@@ -140,6 +153,9 @@ impl Options {
             role,
             self.identity.as_deref().map(secret).transpose()?,
         )?;
+        if self.require_relay && route.relay().is_none() {
+            return Err("pair start requires a relay profile; direct fallback is disabled".into());
+        }
         route.check()?;
         Ok(Some(route))
     }
@@ -158,6 +174,17 @@ impl Route {
         if p.host.interface.trim().is_empty() {
             return Err("specify the ZeroTier interface".into());
         }
+        if let Some(relay) = &p.relay {
+            if role == Role::Local || relay.interface.trim().is_empty() || relay.public.is_some() {
+                return Err(
+                    "a relay needs a dedicated ZeroTier interface and no private identity".into(),
+                );
+            }
+            ips.push(relay.ip);
+            names.push(&relay.name);
+        } else if role == Role::Relay {
+            return Err("pair rendezvous needs a relay in the ZeroTier profile".into());
+        }
         if role == Role::Local {
             if route.signing.is_some() || p.introducer.is_some() {
                 return Err("local pairing uses no introducer or --identity".into());
@@ -169,7 +196,11 @@ impl Route {
             if other.interface.trim().is_empty() || other.key()? == p.host.key()? {
                 return Err("use two distinct identities and specify both interfaces".into());
             }
-            if route
+            if role == Role::Relay {
+                if route.signing.is_some() {
+                    return Err("do not give the relay a private identity".into());
+                }
+            } else if route
                 .signing
                 .as_ref()
                 .ok_or("remote ZeroTier pairing requires --identity")?
@@ -198,9 +229,32 @@ impl Route {
         Ok(route)
     }
 
+    pub fn relay(&self) -> Option<&Computer> {
+        self.profile.relay.as_ref()
+    }
+    pub fn host(&self) -> &Computer {
+        &self.profile.host
+    }
+    pub fn near(&self) -> Result<&Computer, String> {
+        self.profile
+            .introducer
+            .as_ref()
+            .ok_or_else(|| "missing discovery computer".into())
+    }
+    pub fn phone(&self) -> Ipv4Addr {
+        self.profile.device.ip
+    }
+    pub fn phone_name(&self) -> &str {
+        &self.profile.device.name
+    }
+    pub fn join_signature(&self, challenge: &[u8]) -> Result<[u8; 64], String> {
+        let key = self.signing.as_ref().ok_or("missing introduction key")?;
+        Ok(key.sign(challenge).to_bytes())
+    }
     pub fn own(&self) -> &Computer {
         match self.role {
             Role::Introducer => self.profile.introducer.as_ref().unwrap(),
+            Role::Relay => self.profile.relay.as_ref().unwrap(),
             _ => &self.profile.host,
         }
     }
@@ -212,7 +266,7 @@ impl Route {
                 .as_ref()
                 .ok_or_else(|| "no introducer".into()),
             Role::Introducer => Ok(&self.profile.host),
-            Role::Local => Err("no remote peer for local pairing".into()),
+            Role::Local | Role::Relay => Err("no direct peer".into()),
         }
     }
     pub fn peer(&self, name: &str) -> Result<Peer, String> {
@@ -251,13 +305,17 @@ impl Route {
         let d = &self.profile.device;
         if !matches!(v4.prefixlen, 1..=30)
             || crate::same_net(own.ip, d.lan, v4.netmask)
-            || (self.role != Role::Host && interfaces.iter().any(|i| i.ip() == IpAddr::V4(d.lan)))
+            || (matches!(self.role, Role::Local | Role::Introducer)
+                && interfaces.iter().any(|i| i.ip() == IpAddr::V4(d.lan)))
         {
             return Err(
                 "phone LAN must be separate from ZeroTier and belong to another device".into(),
             );
         }
-        for ip in std::iter::once(d.ip).chain(self.other().ok().map(|p| p.ip)) {
+        let computers = std::iter::once(&self.profile.host)
+            .chain(self.profile.introducer.iter())
+            .chain(self.profile.relay.iter());
+        for ip in std::iter::once(d.ip).chain(computers.map(|p| p.ip).filter(|ip| *ip != own.ip)) {
             if !usable_peer(own.ip, ip, v4.netmask)
                 || interfaces.iter().any(|i| i.ip() == IpAddr::V4(ip))
                 || routed(ip) != Some(own.ip)
@@ -265,7 +323,7 @@ impl Route {
                 return Err("peer is not routed through the configured ZeroTier IPv4".into());
             }
         }
-        if self.role != Role::Host {
+        if matches!(self.role, Role::Local | Role::Introducer) {
             let local = routed(d.lan).ok_or("no local route to the phone LAN")?;
             let direct = interfaces.iter().any(|i| {
                 let if_addrs::IfAddr::V4(a) = &i.addr else {

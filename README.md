@@ -1,3 +1,5 @@
+> **ZeroTier fork** · [Standalone Windows and Mac setup](docs/zerotier.md) · [Prebuilt CLI](https://github.com/Lukx19/RoamRun/releases). The upstream project guide follows.
+
 <p align="center">
   <img src="docs/images/icon.png" width="128" height="128" alt="RoamRun icon">
 </p>
