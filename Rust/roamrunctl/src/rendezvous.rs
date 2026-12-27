@@ -177,10 +177,10 @@ async fn pipe(a: Stream, b: Stream, max: usize) -> io::Result<()> {
 
 async fn round(listener: &TcpListener, p: &Policy) -> io::Result<()> {
     let (role, mut first) = admit(listener, p, &[HOST, NEAR]).await?;
-    let other = if role == HOST { NEAR } else { HOST };
+    let other = [if role == HOST { NEAR } else { HOST }];
     let mut byte = [0];
     let (_, mut second) = tokio::select! {
-        r=admit(listener,p,&[other])=>r?,
+        r=admit(listener,p,&other)=>r?,
         _=first.peek(&mut byte)=>return Err(io::ErrorKind::ConnectionAborted.into())
     };
     first.write_u8(READY).await?;

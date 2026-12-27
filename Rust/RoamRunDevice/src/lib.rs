@@ -2788,6 +2788,29 @@ mod tests {
 
     /// A connection that ends before a code is shown says why in the log, and the next one is waited for.
     #[test]
+    fn outbound_pairing_uses_the_same_code_callback_after_discovery() {
+        use std::io::Write;
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let outbound = std::net::TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let (mut endpoint, _) = server.accept().unwrap();
+        let (pair, advert) = safe::Pairing::from_outbound("test", "Mac17,7", "test-host", outbound).unwrap();
+        assert!(advert.contains(&format!("\"port\":{},", server.local_addr().unwrap().port())));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| pair.accept(|digits| {
+                let _ = tx.send(digits.len());
+            }, |_| {}));
+            // No Apple deadline while the user is still browsing Settings.
+            std::thread::sleep(BEFORE_CODE + TICK);
+            endpoint.write_all(&pairing_lines(false)).unwrap();
+            let callback = rx.recv_timeout(Duration::from_secs(8));
+            pair.cancel();
+            worker.join().unwrap();
+            assert_eq!(callback.unwrap(), 6);
+        });
+    }
+
+    #[test]
     fn a_connection_that_ends_before_the_code_is_noted_and_the_wait_goes_on() {
         let lines = noted(local(), |port| {
             knock(("127.0.0.1", port), &pairing_lines(true));
