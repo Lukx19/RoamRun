@@ -176,7 +176,11 @@ async fn pipe(a: Stream, b: Stream, max: usize) -> io::Result<()> {
 }
 
 async fn round(listener: &TcpListener, p: &Policy) -> io::Result<()> {
-    let (role, mut first) = admit(listener, p, &[HOST, NEAR]).await?;
+    let (role, first) = admit(listener, p, &[HOST, NEAR]).await?;
+    timeout(LIMIT, paired(listener, p, role, first)).await?
+}
+
+async fn paired(listener: &TcpListener, p: &Policy, role: u8, mut first: Stream) -> io::Result<()> {
     let other = [if role == HOST { NEAR } else { HOST }];
     let mut byte = [0];
     let (_, mut second) = tokio::select! {
@@ -213,12 +217,15 @@ pub fn run(z: Route, serve: bool) -> Result<(), String> {
         note!("Waiting for two authorized computers on the configured ZeroTier address.");
         loop {
             z.check()?;
-            let result = timeout(LIMIT, round(&listener, &policy)).await;
             if !serve {
-                return match result {
+                return match timeout(LIMIT, round(&listener, &policy)).await {
                     Ok(Ok(())) => Ok(()),
                     _ => Err("rendezvous expired or closed early".into()),
                 };
+            }
+            // In service mode an idle server does not spend the next pair's budget.
+            if round(&listener, &policy).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }
     })

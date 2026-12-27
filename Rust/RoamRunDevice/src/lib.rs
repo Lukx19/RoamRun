@@ -2960,15 +2960,31 @@ mod tests {
     #[test]
     fn the_listener_takes_ipv4_and_ipv6_and_says_so() {
         if std::env::var_os("CI").is_none() { return }
+        // WinSock defaults to IPv6-only. The Windows CLI takes a caller-provided
+        // socket, so supply a dual-stack socket to exercise both families here.
+        // Leave the app's production listener and its system defaults alone.
+        fn dual_stack() -> Option<std::net::TcpListener> {
+            #[cfg(windows)]
+            {
+                use socket2::{Domain, Socket, Type};
+                let listener = Socket::new(Domain::IPV6, Type::STREAM, None).unwrap();
+                listener.set_only_v6(false).unwrap();
+                listener.bind(&std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)).into()).unwrap();
+                listener.listen(128).unwrap();
+                Some(listener.into())
+            }
+            #[cfg(not(windows))]
+            { None }
+        }
         for to in ["127.0.0.1", "::1"] {
-            let lines = noted(None, |port| knock((to, port), &pairing_lines(false)));
+            let lines = noted(dual_stack(), |port| knock((to, port), &pairing_lines(false)));
             assert!(lines[0].starts_with("listening on port ") && lines[0].ends_with(" (IPv4 and IPv6)"), "{lines:?}");
             let from = if to == "::1" { "a connection from [::1]:" } else { "a connection from 127.0.0.1:" };
             assert!(lines[1].starts_with(from), "{lines:?}");
             assert!(lines.last().unwrap().ends_with("asked for a code"), "{to}: {lines:?}");
         }
         // However many are turned away, the one awaited is logged.
-        let lines = noted_for(None, Some("::1".parse().unwrap()), |port| {
+        let lines = noted_for(dual_stack(), Some("::1".parse().unwrap()), |port| {
             for _ in 0..NOTED + 5 { knock(("127.0.0.1", port), &pairing_lines(false)); }
             knock(("::1", port), &pairing_lines(false));
         });

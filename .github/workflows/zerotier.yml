@@ -20,7 +20,7 @@ jobs:
       matrix:
         include:
           - {runner: windows-latest, target: x86_64-pc-windows-msvc, os: windows-x64}
-          - {runner: macos-26, target: aarch64-apple-darwin, os: macos-arm64}
+          - {runner: macos-15, target: aarch64-apple-darwin, os: macos-arm64}
           - {runner: ubuntu-latest, target: x86_64-unknown-linux-musl, os: linux-x64}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
