@@ -1,0 +1,71 @@
+name: ZeroTier CLI on Intel Mac
+on:
+  push:
+    branches: [build/zerotier-macos]
+
+permissions:
+  contents: read
+
+# Independent packaging lane for a reviewed source revision. Only the build
+# workflow lives on this branch. Archives identify the release source below.
+jobs:
+  mac:
+    if: github.repository == 'Lukx19/RoamRun'
+    runs-on: macos-15-intel
+    timeout-minutes: 55
+    env:
+      SOURCE_REVISION: 69384794994b4e9890623b6ac8e06b45fa6b2686
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        shell: bash
+        working-directory: Rust/roamrunctl
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ env.SOURCE_REVISION }}
+          persist-credentials: false
+      - name: Test natively with the pinned Rust toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          cargo --version
+          rustup component add clippy
+          rustup target add aarch64-apple-darwin
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/test"
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+          (cd ../RoamRunDevice && cargo test --locked --lib)
+      - name: Cross-build the Apple Silicon CLI using the Apple SDK
+        run: |
+          mkdir dist
+          cargo build --release --locked --target aarch64-apple-darwin
+          bin=target/aarch64-apple-darwin/release/roamrunctl
+          lipo "$bin" -verify_arch arm64
+          codesign --verify --strict "$bin"
+          pkg=roamrunctl-zt-macos-arm64
+          mkdir "$pkg"
+          cp "$bin" README.md THIRD-PARTY-LICENSES.txt ../../LICENSE ../../docs/zerotier.md "$pkg/"
+          echo "$SOURCE_REVISION" > "$pkg/REVISION"
+          COPYFILE_DISABLE=1 tar -czf "dist/$pkg.tar.gz" "$pkg"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: roamrunctl-zt-macos-arm64
+          path: Rust/roamrunctl/dist/roamrunctl-zt-macos-arm64.tar.gz
+          if-no-files-found: error
+      - name: Build and smoke-test the Intel CLI
+        run: |
+          cargo build --release --locked
+          bin=target/release/roamrunctl
+          lipo "$bin" -verify_arch x86_64
+          "$bin" pair check --help | grep -q zerotier
+          "$bin" pair rendezvous --help | grep -q zerotier
+          pkg=roamrunctl-zt-macos-x64
+          mkdir "$pkg"
+          cp "$bin" README.md THIRD-PARTY-LICENSES.txt ../../LICENSE ../../docs/zerotier.md "$pkg/"
+          echo "$SOURCE_REVISION" > "$pkg/REVISION"
+          COPYFILE_DISABLE=1 tar -czf "dist/$pkg.tar.gz" "$pkg"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: roamrunctl-zt-macos-x64
+          path: Rust/roamrunctl/dist/roamrunctl-zt-macos-x64.tar.gz
+          if-no-files-found: error
