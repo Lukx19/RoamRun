@@ -1,3 +1,5 @@
+> **Dashboard worker** · [Enroll, pair and manage computers](docs/worker.md)
+
 > **ZeroTier fork** · [Standalone Windows and Mac setup](docs/zerotier.md) · [Prebuilt CLI](https://github.com/Lukx19/RoamRun/releases). The upstream project guide follows.
 
 <p align="center">

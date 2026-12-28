@@ -733,7 +733,7 @@ pub fn run(command: Command) -> i32 {
             let list = |held: crate::sign::Held| serde_json::to_string(&told.iter().filter(|saved| held(&saved.name)).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into());
             crate::sign::serve(&machine, keys, &list, &held)
         }),
-        Command::Pair { .. } => unreachable!("handled by main"),
+        Command::Pair { .. } | Command::Worker { .. } => unreachable!("handled by main"),
     };
     match done {
         Ok(text) => { let _ = writeln!(std::io::stdout(), "{text}"); 0 }
@@ -1026,4 +1026,18 @@ mod tests {
         assert_eq!(said("{\"ok\":false,\"error\":\"no\"}".into()).unwrap_err(), "no");
         assert!(said("garbage".into()).is_err());
     }
+}
+
+/// Only inspect the configured alias. Never list or contact other devices.
+pub(crate) fn dashboard_record(name: &str, ip: std::net::Ipv4Addr, connect: bool) -> &'static str {
+    let (path, sealed) = match kept(name) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return "missing",
+        _ => return "blocked",
+    };
+    if sealed { return "locked" }
+    let Ok((saved, _)) = read(name, &path, false) else { return "blocked" };
+    if saved.signer.is_some() || saved.ip != ip.to_string() { return "conflict" }
+    if !connect { return "saved" }
+    if open(&saved).is_ok() { "connected" } else { "unreachable" }
 }

@@ -90,7 +90,7 @@ pub fn identity(out: &Path) -> Result<String, String> {
     Ok(B64.encode(key.verifying_key().as_bytes()))
 }
 
-fn secret(path: &Path) -> Result<SigningKey, String> {
+pub(crate) fn secret(path: &Path) -> Result<SigningKey, String> {
     let file = std::fs::File::open(path).map_err(|_| "cannot open --identity")?;
     let meta = file.metadata().map_err(|_| "cannot inspect --identity")?;
     #[cfg(unix)]
@@ -390,7 +390,7 @@ fn usable_peer(own: Ipv4Addr, ip: Ipv4Addr, mask: Ipv4Addr) -> bool {
     crate::same_net(own, ip, mask) && host != 0 && host != !u32::from(mask) && own != ip
 }
 
-fn routed(ip: Ipv4Addr) -> Option<Ipv4Addr> {
+pub(crate) fn routed(ip: Ipv4Addr) -> Option<Ipv4Addr> {
     // UDP connect selects a route without sending a packet.
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     socket.connect((ip, 9)).ok()?;

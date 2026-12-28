@@ -20,6 +20,7 @@ mod tailscale;
 mod view;
 mod wire;
 mod zerotier;
+mod worker;
 
 use clap::{Args, Parser, Subcommand};
 use lines::{Device, Offer, DEVICE_KEYS};
@@ -45,6 +46,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Enroll with a private dashboard and accept only signed pairing jobs
+    Worker { #[command(subcommand)] command: worker::Action },
     /// Pair a device: with a far Mac's Xcode, or with a machine that then uses it itself
     Pair {
         #[command(subcommand)]
@@ -304,6 +307,7 @@ fn main() {
         std::process::exit(2);
     }
     let args = match cli.command {
+        Command::Worker { command } => std::process::exit(worker::run(command)),
         Command::Pair { command: Pair::Start { side, zerotier, identity, passphrase } } => {
             let network = zerotier::Options::session(zerotier, identity);
             let result = start_session(side, network, passphrase);

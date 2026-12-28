@@ -279,7 +279,7 @@ fn paired(mut link: Wire, with: &str, me: &str, own: Ipv4Addr, only: Ipv4Addr, l
     let answer = loop {
         match told.recv_timeout(Duration::from_millis(200)) {
             // The code: shown here, and sent to where the device is.
-            Ok(Told::Code(digits)) => { note!("Code: {digits}"); if zt.is_none() { let _ = link.send(&format!("code {digits}")); } }
+            Ok(Told::Code(digits)) => { if !crate::worker::display(&digits) { note!("Code: {digits}"); } if zt.is_none() { let _ = link.send(&format!("code {digits}")); } }
             Ok(Told::Line(line)) => { note!("Pairing: {line}"); continue }
             Ok(Told::Answer(answer)) => break Ok(answer),
             Err(_) => {}

@@ -101,7 +101,7 @@ pub fn publish(
                     z.check()?;
                     if z.lan()?!=local{return Err("phone LAN changed".into())}
                     send(&socket,&advert)?;
-                    if last.is_none(){note!("Advertising {}. Select it in Developer Mode and enter the code shown on the host.",offer.txt["name"]);}
+                    if last.is_none(){crate::worker::ready();note!("Advertising {}. Select it in Developer Mode and enter the code shown on the host.",offer.txt["name"]);}
                     last=Some(Instant::now());
                 }
             }

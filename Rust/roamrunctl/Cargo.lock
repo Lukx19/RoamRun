@@ -1789,6 +1789,7 @@ dependencies = [
  "image",
  "mdns-sd",
  "plist",
+ "ring",
  "roamrun-device",
  "rpassword",
  "serde",
