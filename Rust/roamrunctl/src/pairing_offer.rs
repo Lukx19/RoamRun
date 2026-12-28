@@ -18,7 +18,7 @@ pub fn publish(local: Ipv4Addr, port: u16, offer: &Offer) -> Result<Advertisemen
             .into_iter()
             .find(|i| i.is_oper_up() && i.ip() == std::net::IpAddr::V4(local))
             .ok_or("local interface unavailable")?;
-        roamrun_device::bonjour::advertise(&interface.name, identifier, port, &offer.txt)
+        roamrun_device::bonjour::advertise(&interface.name, local, identifier, port, &offer.txt)
     };
     #[cfg(not(target_os = "macos"))]
     let registration = crate::announce::start(
