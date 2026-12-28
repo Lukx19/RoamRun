@@ -23,6 +23,11 @@ inside ip addr add 192.168.11.2/24 dev test-lan
 inside ip link set test-zt up
 inside ip link set test-lan up
 export MACHINE="$machine"
+ip addr add 100.92.1.1/32 dev coordinator
+inside ip addr add 100.114.1.7/32 dev test-zt
+ip route add 100.114.1.7/32 dev coordinator src 100.92.1.1
+inside ip route add 100.92.1.1/32 dev test-zt src 100.114.1.7
+node --test tests/code.mjs
 node --test tests/native.mjs
 unshare --net -- sleep 100 &
 near=$!

@@ -17,7 +17,7 @@ services:
     environment:
       WORKER_BIND: "0.0.0.0"
     ports:
-      - "${ZEROTIER_IP:?Set the host VPN IPv4}:41830:41830/tcp"
+      - "${VPN_IP:-${ZEROTIER_IP:-missing-vpn-ip}}:41830:41830/tcp"
     networks: [workers]
     volumes:
       - state:/state

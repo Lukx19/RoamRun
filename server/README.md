@@ -11,16 +11,25 @@ flowchart LR
   Nearby[Nearby Mac or Windows PC] -->|Signed polls and discovery metadata| Hub
   Nearby -. Bonjour on local Wi-Fi .-> Phone[iPhone]
   Phone -->|First introduction only| Hub
-  Worker -->|Saved pairing over ZeroTier| Phone
+  Worker -->|Saved pairing over VPN| Phone
   Worker -->|Wireless debugging| Android
 ~~~
 
+## VPN requirements
+
+Use an encrypted private network such as ZeroTier, Tailscale or WireGuard. The coordinator authenticates a worker by its assigned IPv4 and signing key. No VPN management API or provider login is required.
+
+- Reserve unique, stable RFC 1918 or shared `100.64.0.0/10` addresses. Routed interfaces including /32 work. IPv6-only networks, public addresses and gateways that mask the source IP are unsupported.
+- Allow only approved workers and the iPhone to reach the coordinator on TCP 41830. The owning worker also needs a VPN route to the phone for direct use. Computers initiate outgoing connections. The nearby helper uses Bonjour on the iPhone’s Wi-Fi.
+- The dashboard can use a separate private HTTPS network. A QR opens that dashboard, so use manual PIN entry from a connected browser if the scanner cannot reach it.
+- For Android over a routed VPN, set the optional top-level policy field `"android_vpn": ["100.90.10.8"]` to the exact allowed phone addresses. Without it, the dashboard classifies the relay’s private /24 or shared /10 as VPN addresses. Keep local Wi-Fi distinct from these ranges. Some phones limit wireless debugging to Wi-Fi.
+
 ## Deploy on a Linux host
 
-Start in the server directory with Docker Engine and Compose v2. The example uses a private IPv4 /24 ZeroTier network. Reserve stable addresses for the host, computers and iPhone. The host needs a ZeroTier interface, with TCP 41830 reachable only by your approved peers. Preserve source IPv4 addresses. Do not expose it on a public interface. The nearby computer advertises over Bonjour on the phone’s Wi-Fi. Both computers initiate outbound TCP connections.
+Start in the server directory with Docker Engine and Compose v2.
 
-1. Copy `policy.example.json` to `policy.json`. Replace every sample address and alias. The relay interface is the host’s ZeroTier interface name. The device LAN field is its current Wi-Fi IPv4. For more computers add objects like `{"name":"laptop","ip":"10.77.0.6"}` to `additional`. Each name and overlay IP must be unique.
-2. Set `ZEROTIER_IP` in `.env` to the exact host ZeroTier IPv4 in `relay.ip`. Keep `ORIGIN=http://127.0.0.1:38444` for local use, or set it to the private HTTPS origin including any nonstandard port and no trailing slash. The default web port is bound to host loopback. Keep the web and worker networks separate.
+1. Copy `policy.example.json` to `policy.json`. Replace every sample address and alias. The relay interface is the host’s VPN interface name. The device LAN field is its current Wi-Fi IPv4. For more computers add objects like `{"name":"laptop","ip":"10.77.0.6"}` to `additional`. Each name and overlay IP must be unique.
+2. Set `VPN_IP` (legacy `ZEROTIER_IP`) in `.env` to the exact host VPN IPv4 in `relay.ip`. Keep `ORIGIN=http://127.0.0.1:38444` for local use, or set it to the private HTTPS origin including any nonstandard port and no trailing slash. The default web port is bound to host loopback. Keep the web and worker networks separate.
 3. Save a unique password as a single line of 16–256 printable ASCII characters without spaces. Run the following in a fresh directory, or use your own secret manager. The two containers run as UID 1000. File-backed Compose secrets must be readable by that UID. Keep the password in your password manager.
 
 ~~~sh
@@ -29,13 +38,17 @@ cp -n policy.example.json policy.json
 test -e dashboard.secret || openssl rand -hex 32 > dashboard.secret
 chmod 600 dashboard.secret
 # Edit policy.json and .env before starting.
+# Optional private installers, run as UID 1000 before Compose
+node stage-workers.mjs /path/to/verified-release ./workers
 docker compose config -q
 docker compose build coordinator
 docker compose up -d --no-build --wait
 docker compose ps
 ~~~
 
-4. Sign in as `admin` with that password. Use a private HTTPS reverse proxy for remote access. The browser needs a secure context for Web Crypto. Choose **+**, then follow the [worker enrollment guide](../docs/worker.md). Verify the displayed fingerprint locally. Invitations last five minutes and bind the selected worker to its configured source IP. Workers reconnect at login. [Signed updates](../updates/README.md) are optional.
+For private installers, use Node 22+, tar and unzip. Download the Windows x64 and both macOS archives plus the trusted SHA256SUMS from the same [PIN-capable release](https://github.com/Lukx19/RoamRun/releases). The staging command verifies checksums, requires a common revision and extracts only the expected files to a new directory. Mount that directory read-only at `/workers` in the dashboard. To upgrade, stage a new directory and switch the mount when recreating the dashboard. If omitted, manual invitations remain available.
+
+4. Sign in as `admin` with that password. Use a private HTTPS reverse proxy for remote access. The browser needs a secure context for Web Crypto. Choose **+**, then follow the [worker enrollment guide](../docs/worker.md). Verify the displayed fingerprint locally. A private ZIP contains the selected worker’s VPN configuration, dashboard origin and coordinator public key. It contains no password or enrollment token. A PIN or QR starts review only. Codes expire in five minutes or after 15 seconds without a worker heartbeat. Five incorrect PINs within five minutes temporarily block lookup. Never log request bodies. Workers reconnect at login. [Signed updates](../updates/README.md) are optional.
 
 The current operator has full control of all enrolled computers’ pairing actions. Only share credentials with an operator you trust. Basic credentials may be cached by a browser. Use a private browser profile on shared machines and close the whole profile when done. To rotate the password replace the file, then recreate just the dashboard with `docker compose up -d --no-build --no-deps --force-recreate --wait dashboard`.
 
@@ -60,7 +73,7 @@ Upgrade only while idle. Stop dashboard writes and back up the registry privatel
 
 Run `cargo test --locked`, `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` here. The server workflow also builds the container, starts a disposable Compose deployment, checks unauthenticated denial and authenticated status, and exports a Linux x64 image and binary. Verify the Actions artifact digest and the included SHA256SUMS before use.
 
-On Linux with user and network namespaces enabled, Node 22+, iproute2, util-linux and curl, run the following with absolute paths to a matching server and worker. The tests use isolated network namespaces, synthetic Bonjour and a fake adb. They check discovery, a one-time encrypted iPhone callback, Android pairing and reconnect, and worker revocation. A physical phone must still accept the advertised overlay address. Android Wireless debugging may listen on Wi-Fi only.
+On Linux with user and network namespaces enabled, Node 22+, iproute2, util-linux and curl, run the following with absolute paths to a matching server and worker. Set `RR_QR_DECODER` to an absolute path to jsQR 1.4.0 to decode and verify the terminal output as well. The tests use isolated network namespaces, synthetic Bonjour and a fake adb. They check discovery, a one-time encrypted iPhone callback, Android pairing and reconnect, and worker revocation. A physical phone must still accept the advertised overlay address. Android Wireless debugging may listen on Wi-Fi only.
 
 ~~~sh
 RR_SERVER=/path/to/roamrun-server RR_WORKER=/path/to/roamrunctl bash tests/check.sh

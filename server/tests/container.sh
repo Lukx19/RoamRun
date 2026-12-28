@@ -11,6 +11,9 @@ openssl rand -hex 32 > dashboard.secret
 sudo chown 1000:1000 dashboard.secret
 sudo chmod 600 dashboard.secret
 docker compose config -q
+export VPN_IP=$ZEROTIER_IP
+unset ZEROTIER_IP
+docker compose config -q
 docker build -t "$RR_IMAGE" .
 docker compose up --wait --wait-timeout 70 --no-build
 test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:38444/)" = 401

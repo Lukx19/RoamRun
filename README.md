@@ -1,4 +1,4 @@
-# RoamRun · ZeroTier fork
+# RoamRun · Private VPN fork
 
 This fork ships the Rust server, private dashboard, Windows and Mac workers and signed updates together on **main**.
 

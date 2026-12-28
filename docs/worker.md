@@ -9,20 +9,20 @@
 Check **Computers** in your [private dashboard](../server/README.md).
 
 - **Online** — ready. Skip installation.
-- **Offline** — already enrolled. Check ZeroTier and start the worker.
+- **Offline** — already enrolled. Check the VPN and start the worker.
 - **Not enrolled** — follow the steps below, even if you have the standalone CLI or Mac app.
 
-| Computer | Where to check for the installed worker | Installer |
-| --- | --- | --- |
-| Windows | `%LOCALAPPDATA%\RoamRun Worker\roamrunctl.exe` | PowerShell · `.\worker-windows.ps1` |
-| Mac | `~/Library/Application Support/RoamRun Worker/roamrunctl` | Terminal · `./worker-mac.command` |
+1. Connect the computer to the approved VPN. In the dashboard choose **+ → Set up a new computer**. Select the computer and platform, then **Download private installer**.
+2. Transfer the ZIP privately to that computer and extract it. Run **Install RoamRun.cmd** on Windows x64 or **worker-mac.command** on Mac (Apple silicon or Intel). Keep the window open. The installer uses your normal user account and starts the worker at login.
+3. Within five minutes, scan the QR with a phone that can reach the dashboard. Or choose **+** in a signed-in browser, type the six digits and select **Review**.
+4. Compare the computer name and fingerprint with the worker screen. If they match, select **Approve computer**. Wait for **Online**. Repeat once per computer.
 
-1. Join the approved ZeroTier network. [Download the worker](https://github.com/Lukx19/RoamRun/releases/tag/v0.15.0-zt.2) for Windows x64, Mac arm64 (Apple silicon) or Mac x64 (Intel). Verify `SHA256SUMS` and extract the archive.
-2. Choose **+**, select this computer, then **Create invitation → Copy invitation**.
-3. Review and run the installer from the extracted folder under your usual account. Paste the invitation into its prompt within five minutes.
-4. Compare the fingerprints on both screens. If identical, choose **Fingerprint matches · Approve**. Wait for **Online**. Repeat per computer.
+**Troubleshooting**
 
-The worker starts at login. For foreground use, run `roamrunctl worker enroll` then `roamrunctl worker run` instead. Keep invitations and codes private. These community builds lack publisher signing or notarization.
+- The ZIP contains private network settings. Keep the files together and delete the ZIP after installation. These community builds lack publisher signing and notarization. Respect OS security prompts and managed script policies.
+- Expired PIN or closed window? Run the installer again. Keep the six digits private. A worker enrollment PIN is separate from the phone pairing code.
+- Older worker asking for an invitation? Choose **+ → Set up a new computer → Use a manual invitation**. Select the computer, create and copy its invitation, paste locally, then compare fingerprints and approve.
+- To check installation, look for `%LOCALAPPDATA%\RoamRun Worker\roamrunctl.exe` on Windows or `~/Library/Application Support/RoamRun Worker/roamrunctl` on Mac.
 
 ## Cancel a round
 
@@ -41,12 +41,12 @@ From the extracted folder, substitute `.\roamrunctl.exe` on Windows or `./roamru
 
 **Pair again**
 
-1. Keep the iPhone unlocked with Wi-Fi, ZeroTier and Developer Mode on. Enroll a second Windows PC or Mac on its Wi-Fi for [Bonjour discovery](zerotier.md#first-introduction-to-a-remote-worker). Saved pairings work without this helper.
+1. Keep the iPhone unlocked with Wi-Fi, the VPN and Developer Mode on. Enroll a second Windows PC or Mac on its Wi-Fi for [Bonjour discovery](zerotier.md#first-introduction-to-a-remote-worker). Saved pairings work without this helper.
 2. On a second screen, choose **iPhone**, select the owning **Computer** and expand **Pair an iPhone**.
 3. Enter the phone’s **Wi-Fi IPv4**, choose **Update Wi-Fi address**, select **Nearby computer** and click **Start iPhone pairing**.
 4. At **Ready on Wi-Fi**, select the advertised computer in Developer Mode. In the original dashboard tab, choose **Show code once**. Enter it on the iPhone and wait for **Connection verified**.
 
-Discovery over ZeroTier is experimental. If nothing appears, check the Wi-Fi address and Bonjour access.
+Discovery over a VPN is experimental. If nothing appears, check the Wi-Fi address and Bonjour access.
 
 ## Android
 
@@ -59,7 +59,7 @@ Use Android 11+ and a worker with [SDK Platform Tools](https://developer.android
 3. On Android tap **Pair device with pairing code**. Keep the sheet open. Enter its separate **pairing port** and six-digit code in the dashboard.
 4. Choose **Pair Android**. If paired but disconnected, update the connection port and choose **Reconnect paired phone**.
 
-**ZeroTier** is experimental. Use the phone’s managed IP for this route. If Android only accepts Wi-Fi, follow [Google’s wireless debugging guide](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi).
+**VPN** is experimental. Use the phone’s managed IP for this route. If Android only accepts Wi-Fi, follow [Google’s wireless debugging guide](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi).
 
 ## Remove a worker
 
