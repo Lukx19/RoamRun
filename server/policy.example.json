@@ -1,0 +1,7 @@
+{
+  "host": {"name": "desk", "ip": "10.77.0.2"},
+  "introducer": {"name": "near", "ip": "10.77.0.5"},
+  "additional": [],
+  "device": {"name": "iphone", "ip": "10.77.0.4", "lan": "192.168.22.3"},
+  "relay": {"name": "hub", "ip": "10.77.0.1", "interface": "zt-example"}
+}

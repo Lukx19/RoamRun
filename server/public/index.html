@@ -1,64 +1,173 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Device Lab · RoamRun</title><link rel="stylesheet" href="/style.css"><script src="/app.js" type="module"></script></head>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RoamRun · Devices</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" type="module">
+</script>
+</head>
 <body>
-<header><div class="wrap bar"><div class="brand"><svg aria-hidden="true" viewBox="0 0 32 32"><rect x="1" y="1" width="30" height="30" rx="9" fill="#11544b"/><path d="M7 17h5l4-9 3 15 3-6h4" fill="none" stroke="#aff9d6" stroke-width="2.4" stroke-linejoin="round"/></svg> RoamRun</div><span class="pill" id="health">Connecting…</span></div></header>
-<main class="wrap">
-<div class="bar title"><h1>Device Lab</h1><button id="enroll">+ Enroll computer</button></div>
-<p class="intro">Choose a computer to manage your iPhone or Android device.</p>
-<p id="alert" role="alert" hidden></p>
-<section id="attempt" hidden>
-<div class="bar"><h2 id="phase" aria-live="polite"></h2><span id="timer"></span></div>
-<p id="hint"></p><div id="digits" hidden></div>
-<div class="buttons"><button id="open" hidden>Show code once</button><button id="cancel" class="secondary" hidden>End round</button><button id="review" hidden>I checked both devices</button></div>
-</section>
-<div class="grid">
-<section><div class="bar"><h2>Computers</h2><span id="count"></span></div>
-<div id="peers"></div>
-<p class="help">Install a worker once per computer. It reconnects at login and accepts outbound pairing jobs.</p>
-<a href="https://github.com/Lukx19/RoamRun/releases/tag/v0.15.0-zt.2" target="_blank" rel="noopener noreferrer">Get worker builds ↗</a>
-</section>
-<section>
+<main class="window">
+<aside>
+<div class="bar brand">
+<h1>RoamRun</h1>
+<button id="enroll" aria-label="Enroll computer" title="Enroll computer">+</button>
+</div>
 <h2>Devices</h2>
-<div class="tabs"><button class="tab" id="ios" aria-pressed="true">iPhone</button><button class="tab" id="android" aria-pressed="false">Android</button></div>
-<label>Worker computer<select id="host"><option value="">Select a computer</option></select></label>
+<nav class="tabs">
+<button class="tab" id="ios" aria-pressed="true">
+<svg viewBox="0 0 24 24" aria-hidden="true">
+<rect x="6" y="2" width="12" height="20" rx="3"/>
+<path d="M10 19h4"/>
+</svg>iPhone</button>
+<button class="tab" id="android" aria-pressed="false">
+<svg viewBox="0 0 24 24" aria-hidden="true">
+<rect x="6" y="2" width="12" height="20" rx="3"/>
+<path d="M10 19h4"/>
+</svg>Android</button>
+</nav>
+<div class="bar">
+<h2>Computers</h2>
+<span id="count">
+</span>
+</div>
+<div id="peers">
+</div>
+<p class="help">Use + to enroll a computer. Run the worker at login to keep it available.</p>
+<a href="https://github.com/Lukx19/RoamRun/releases/tag/v0.15.0-zt.2" target="_blank" rel="noopener noreferrer">Get worker builds ↗</a>
+</aside>
+<article>
+<header class="bar">
+<strong>Device control</strong>
+<span class="pill" id="health">Connecting…</span>
+</header>
+<div class="detail">
+<div class="bar">
+<div class="identity">
+<span class="glyph">
+<svg viewBox="0 0 24 24" aria-hidden="true">
+<rect x="6" y="2" width="12" height="20" rx="3"/>
+<path d="M10 19h4"/>
+</svg>
+</span>
+<div>
+<h3 id="device">iPhone</h3>
+<small id="network">ZeroTier</small>
+</div>
+</div>
+<label class="picker">Computer<select id="host">
+<option value="">Select a computer</option>
+</select>
+</label>
+</div>
+<p id="alert" role="alert" hidden>
+</p>
+<section id="attempt" hidden>
+<div class="bar">
+<h2 id="phase" aria-live="polite">
+</h2>
+<span id="timer">
+</span>
+</div>
+<p id="hint">
+</p>
+<div id="digits" hidden>
+</div>
+<div class="buttons">
+<button id="open" hidden>Show code once</button>
+<button id="cancel" class="secondary" hidden>End round</button>
+<button id="review" hidden>I checked both devices</button>
+</div>
+</section>
+<div class="info" id="notice">
+<span id="symbol" aria-hidden="true">i</span>
+<div>
+<strong id="summary">Choose a computer</strong>
+<small id="record">Waiting for a worker</small>
+</div>
+</div>
+<div class="route">
+<div>
+<svg viewBox="0 0 24 24" aria-hidden="true">
+<rect x="3" y="4" width="18" height="13" rx="2"/>
+<path d="M1 20h22"/>
+</svg>
+<span id="from">Computer</span>
+</div>
+<span class="line" id="transport">ZeroTier</span>
+<div>
+<svg viewBox="0 0 24 24" aria-hidden="true">
+<rect x="6" y="2" width="12" height="20" rx="3"/>
+<path d="M10 19h4"/>
+</svg>
+<span id="to">iPhone</span>
+</div>
+</div>
 <div id="apple">
-<div class="info"><strong id="device">iPhone</strong><small id="record">Waiting for a worker</small></div>
 <button id="test" class="wide secondary" disabled>Test direct connection</button>
-<details id="setup"><summary>Pair an iPhone</summary>
-<label>iPhone Wi-Fi address<input id="lan" inputmode="decimal" autocomplete="off"></label>
+<details id="setup">
+<summary>Pair an iPhone</summary>
+<label>iPhone Wi-Fi address<input id="lan" inputmode="decimal" autocomplete="off">
+</label>
 <button id="save" class="small secondary">Update Wi-Fi address</button>
-<label>Nearby computer<select id="near"><option value="auto">Automatic</option></select></label>
-<p class="help" id="nearHint"></p>
+<label>Nearby computer<select id="near">
+<option value="auto">Automatic</option>
+</select>
+</label>
+<p class="help" id="nearHint">
+</p>
 <p class="help">Keep this tab visible on a second screen. On the iPhone, open Settings → Privacy &amp; Security → Developer Mode. Discovery over ZeroTier is experimental.</p>
-<button id="pair" class="wide" disabled>Start iPhone pairing</button></details>
+<button id="pair" class="wide" disabled>Start iPhone pairing</button>
+</details>
 </div>
 <div id="droid" hidden>
-<p id="adb"></p>
-<label>Connection<select id="route"><option value="wifi">Same Wi-Fi</option><option value="zt">ZeroTier · experimental</option></select></label>
-<label id="addrLabel" for="address">Android Wi-Fi address</label><input id="address" autocomplete="off" inputmode="decimal" placeholder="Phone IPv4">
-<label>Connection port<input id="connect" inputmode="numeric" maxlength="5" autocomplete="off"></label>
+
+<label>Connection<select id="route">
+<option value="wifi">Same Wi-Fi</option>
+<option value="zt">ZeroTier · experimental</option>
+</select>
+</label>
+<label id="addrLabel" for="address">Android Wi-Fi address</label>
+<input id="address" autocomplete="off" inputmode="decimal" placeholder="Phone IPv4">
+<label>Connection port<input id="connect" inputmode="numeric" maxlength="5" autocomplete="off">
+</label>
 <p class="help">Use the main port under Developer options → Wireless debugging. For ZeroTier, use the phone’s managed IP instead of its Wi-Fi IP. Some devices accept Wi-Fi only.</p>
 <button id="reconnect" class="secondary wide" disabled>Reconnect paired phone</button>
-<div class="divider"></div>
+<div class="divider">
+</div>
 <strong>Pair a new phone</strong>
 <p class="help">Choose “Pair device with pairing code” on Android. Keep that sheet open. Its port is different from the connection port.</p>
-<label>Pairing port<input id="port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
-<label>Six-digit pairing code<input type="password" id="pin" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="••••••"></label>
+<label>Pairing port<input id="port" inputmode="numeric" maxlength="5" autocomplete="off">
+</label>
+<label>Six-digit pairing code<input type="password" id="pin" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="••••••">
+</label>
 <button id="pairAndroid" class="wide" disabled>Pair Android</button>
 </div>
-</section>
 </div>
-<footer>RoamRun · Private ZeroTier transport · No inbound TCP on computers</footer>
+</article>
 </main>
-<dialog id="modal"><div class="bar"><h2>Enroll computer</h2><button class="secondary small" id="close">Close</button></div>
-<div id="choose"><p>Choose an approved ZeroTier computer.</p><select id="target" aria-label="Computer"></select>
+<dialog id="modal">
+<div class="bar">
+<h2>Enroll computer</h2>
+<button class="secondary small" id="close">Close</button>
+</div>
+<div id="choose">
+<p>Choose an approved ZeroTier computer.</p>
+<select id="target" aria-label="Computer">
+</select>
 <p class="help">Download the matching worker build and extract it. Run worker-windows.ps1 in PowerShell or worker-mac.command in Terminal.</p>
-<button id="issue" class="wide">Create invitation</button></div>
-<div id="invited" hidden><p>Paste this private invitation into the worker’s enrollment prompt within five minutes. It works only from the selected computer.</p>
-<textarea id="invite" readonly aria-label="Invitation" spellcheck="false"></textarea>
+<button id="issue" class="wide">Create invitation</button>
+</div>
+<div id="invited" hidden>
+<p>Paste this private invitation into the worker’s enrollment prompt within five minutes. It works only from the selected computer.</p>
+<textarea id="invite" readonly aria-label="Invitation" spellcheck="false">
+</textarea>
 <button id="copy" class="secondary">Copy invitation</button>
 <p id="approval">Waiting for the worker…</p>
-<button id="approve" hidden>Fingerprint matches · Approve</button></div>
+<button id="approve" hidden>Fingerprint matches · Approve</button>
+</div>
 </dialog>
-</body></html>
+</body>
+</html>

@@ -171,6 +171,7 @@ fn bind() -> Res<SocketAddr> {
 pub async fn serve() -> Res<()> {
     let proxy = env::var("TRUSTED_PROXY")
         .ok()
+        .filter(|s| !s.is_empty())
         .map(|ip| ip.parse())
         .transpose()
         .map_err(|_| "proxy")?;

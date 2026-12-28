@@ -60,8 +60,17 @@ function controls(){
  const candidates=state?.computers.filter(c=>c.online&&c.name!==h?.name&&c.near)??[]
  options('near',[['auto','Automatic'],...candidates.map(c=>[c.name,label(c.name)])])
  text('nearHint',candidates.length?'Local Wi-Fi route detected on '+candidates.map(c=>label(c.name)).join(', ')+'.':'No nearby computer detected. Check the iPhone’s Wi-Fi address.')
- text('record',h?.online?records[h.saved]:'Select an online worker')
- text('adb',h?.adb?'ADB available on '+label(h.name):'Select an online worker with Android SDK Platform Tools installed.')
+ const apple=mode==='ios', saved=apple&&h?.saved==='saved', ready=h?.online&&(apple?saved:h.adb)
+ const phone=apple?label(state?.device?.name||'iphone'):'Android'
+ const path=apple||$('route').value==='zt'?'ZeroTier':'Wi-Fi'
+ text('device',phone);text('network',apple?'Device control':'Wireless debugging')
+ text('from',h?label(h.name):'Computer');text('to',phone);text('transport',path)
+ const verified=state?.attempt?.phase==='connected'&&state.attempt.host===h?.name&&apple===['pair','test'].includes(state.attempt.action)&&h?.online&&(!apple||saved)
+ $('notice').className='info'+(verified?' verified':'');text('symbol',verified?'✓':'i')
+ text('summary',!state?'Connecting…':!h?'Enroll a computer':!h.online?'Computer offline':verified?'Last connection verified':ready?(apple?'Pairing saved':'ADB available'):apple?'Set up device control':'ADB unavailable')
+ text('record',!h?'Choose + to add a worker for this device.':!h.online?'Open the worker on '+label(h.name)+'.':apple?records[h.saved]:h.adb?'Use the ports shown under Wireless debugging.':'Install Android SDK Platform Tools on the selected computer.')
+ $('transport').className=verified?'line verified':'line'
+ for(const k of ['ios','android'])$(k).disabled=!!active
  $('enroll').disabled=busy||!state||active||!state.computers.some(r=>!r.enrolled)
  $('save').disabled=stop||!$('lan').value
  $('test').disabled=!available||h.saved!=='saved'
@@ -109,7 +118,7 @@ function render(j){
  }
  const hosts=rows.filter(c=>c.enrolled).sort((a,b)=>Number(b.online)-Number(a.online))
  options('host',hosts.length?hosts.map(c=>[c.name,label(c.name)+(c.online?'':' · offline')]):[['','Enroll a computer first']])
- text('device',label(j.device.name))
+
  if(!$('lan').value&&document.activeElement!==$('lan'))$('lan').value=j.device.lan
  if(inviteUntil){
    const pending=rows.find(c=>c.name===$('target').value)?.pending
@@ -197,11 +206,11 @@ $('issue').onclick=()=>act('invite',{name:$('target').value})
 $('approve').onclick=()=>act('approve',{name:$('target').value,fingerprint:shownFingerprint})
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('invite').value);text('copy','Copied')}catch{$('invite').select()}}
 $('host').onchange=controls
-$('route').onchange=()=>{route();$('address').value='';clearCode()}
+$('route').onchange=()=>{route();$('address').value='';clearCode();controls()}
 $('lan').oninput=controls
 $('save').onclick=()=>act('lan',{lan:$('lan').value.trim()})
 for(const id of ['ios','android'])$(id).onclick=()=>{
- mode=id;clearCode()
+ mode=id;clearCode();controls()
  for(const k of ['ios','android'])$(k).setAttribute('aria-pressed',String(mode===k))
  show('apple',mode==='ios');show('droid',mode==='android')
 }
