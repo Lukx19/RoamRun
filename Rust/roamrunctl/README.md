@@ -515,3 +515,21 @@ ports and firewalls, passphrases, imports, exact tool behavior, platform limitat
 troubleshooting, and untested configurations. If you are reading this README from a
 downloaded release archive, use the [online reference](https://github.com/mh-mobile/RoamRun/blob/main/docs/roamrunctl-reference.md)
 and check that it describes your release. See also [SECURITY.md](https://github.com/mh-mobile/RoamRun/blob/main/SECURITY.md).
+
+### Enroll using a display code
+
+An authenticated dashboard can package this worker with a private `roamrun.json`
+profile. Launch the installer in an interactive terminal or run
+`roamrunctl worker code --profile roamrun.json`. Scan the QR or enter the
+six digits in the dashboard and check the computer and fingerprint before
+approving. The CLI alone needs `roamrunctl worker run` after enrollment.
+
+The profile pins the coordinator key and the worker's VPN address. No
+registration token or private key belongs in it. Obtain the whole package
+from your own authenticated dashboard. Do not edit the profile or accept one
+from an untrusted source. Keep the existing invitation flow for older builds.
+
+The explicit VPN profile option also accepts `--vpn` as an alias for
+`--zerotier`. IPv4 host routes and private or shared-space addresses work
+when the selected source is the assigned interface address. The nearby
+computer still needs a direct Wi-Fi LAN route for Bonjour.

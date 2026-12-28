@@ -10,7 +10,11 @@ if [[ -f "$plist" ]]; then launchctl bootout "$domain/eu.roamrun.worker" 2>/dev/
 install -m 700 ./roamrunctl "$app/new"
 mv -f "$app/new" "$app/roamrunctl"
 if [[ ! -f "$HOME/.config/roamrunctl/worker/server.json" ]]; then
-    "$app/roamrunctl" worker enroll
+    if [[ -f ./roamrun.json ]]; then
+        "$app/roamrunctl" worker code --profile ./roamrun.json
+    else
+        "$app/roamrunctl" worker enroll
+    fi
 fi
 temp="$(mktemp "$plist.XXXXXX")"
 plutil -create xml1 "$temp"

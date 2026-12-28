@@ -1,5 +1,6 @@
 FROM rust:1.95.0-bookworm AS build
 WORKDIR /src
+RUN apt-get update -qq && apt-get install -y --no-install-recommends musl-tools && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock policy.example.json ./
 COPY src/*.rs ./src/
 COPY public/index.html public/app.js public/style.css ./public/

@@ -1,73 +1,106 @@
-# RoamRun Worker · Set up and start fresh
+# RoamRun workers
 
-[Enroll](#enroll-a-computer) · [Cancel](#cancel-a-round) · [iPhone](#iphone) · [Android](#android) · [Remove a worker](#remove-a-worker)
+[Server](#why-you-need-a-server) · [Enroll](#enroll-a-computer) · [iPhone](#iphone) · [Android](#android) · [Cancel](#cancel-a-round)
 
-**Already paired?** Try **Test direct connection** for iPhone or **Reconnect paired phone** for Android first. Enrolling a computer preserves saved phone pairings.
+## Why you need a server
+
+**One [RoamRun server](../server/README.md) coordinates all your computers.** It shows which ones are online and sends your request to the selected worker. The worker keeps the phone pairing.
+
+```mermaid
+flowchart LR
+  D[Dashboard] -->|Choose computer| S[Server]
+  W[Windows or Mac worker] -->|Poll for requests| S
+  W -->|Direct connection| P[Phone]
+```
+
+Workers connect out. They need no new inbound TCP port. If you already have a dashboard address, skip server setup.
 
 ## Enroll a computer
 
-Check **Computers** in your [private dashboard](../server/README.md).
+| Dashboard status | Next step |
+| --- | --- |
+| **Online** | Select the computer |
+| **Offline** | Check its VPN and start the worker |
+| **Not enrolled** | Follow the four steps below |
 
-- **Online** — ready. Skip installation.
-- **Offline** — already enrolled. Check ZeroTier and start the worker.
-- **Not enrolled** — follow the steps below, even if you have the standalone CLI or Mac app.
+1. **Download** · Choose **+ → Set up a new computer**. Select the computer and platform, then **Download private installer**.
+2. **Run once** · On that computer, connect to the VPN, extract the ZIP and open the launcher. Keep the window open.
+3. **Review** · Scan the QR with a phone that can reach the dashboard. Or choose **+**, enter the six digits and select **Review** within five minutes.
+4. **Approve** · Compare the name and fingerprint with the worker screen. If they match, select **Approve computer**. Wait for **Online**.
 
-| Computer | Where to check for the installed worker | Installer |
-| --- | --- | --- |
-| Windows | `%LOCALAPPDATA%\RoamRun Worker\roamrunctl.exe` | PowerShell · `.\worker-windows.ps1` |
-| Mac | `~/Library/Application Support/RoamRun Worker/roamrunctl` | Terminal · `./worker-mac.command` |
+| Computer | Launcher |
+| --- | --- |
+| Windows x64 | `Install RoamRun.cmd` |
+| Mac · Apple silicon or Intel | `worker-mac.command` |
 
-1. Join the approved ZeroTier network. [Download the worker](https://github.com/Lukx19/RoamRun/releases/tag/v0.15.0-zt.2) for Windows x64, Mac arm64 (Apple silicon) or Mac x64 (Intel). Verify `SHA256SUMS` and extract the archive.
-2. Choose **+**, select this computer, then **Create invitation → Copy invitation**.
-3. Review and run the installer from the extracted folder under your usual account. Paste the invitation into its prompt within five minutes.
-4. Compare the fingerprints on both screens. If identical, choose **Fingerprint matches · Approve**. Wait for **Online**. Repeat per computer.
+The Rust worker starts at login. No Node.js is needed. Keep the ZIP private and delete it after installation.
 
-The worker starts at login. For foreground use, run `roamrunctl worker enroll` then `roamrunctl worker run` instead. Keep invitations and codes private. These community builds lack publisher signing or notarization.
+<details>
+<summary>Expired PIN, older workers and installation checks</summary>
+
+- Reopen the installer for a fresh PIN. Keep it private. The phone pairing code is separate.
+- Older worker? Choose **+ → Set up a new computer → Use a manual invitation**. Copy the invitation, paste locally, compare fingerprints and approve.
+- Windows installs to `%LOCALAPPDATA%\\RoamRun Worker\\roamrunctl.exe`. Mac installs to `~/Library/Application Support/RoamRun Worker/roamrunctl`.
+- Community builds lack publisher signing and notarization. Respect OS prompts and managed script policies.
+
+</details>
+
+## iPhone
+
+**Already paired?** Choose **Test direct connection**. No nearby helper is needed.
+
+For first pairing, enroll a second Windows PC or Mac on the phone’s Wi-Fi for [Bonjour discovery](zerotier.md#first-introduction-to-a-remote-worker). The iPhone reaches the server, which forwards pairing traffic to the chosen worker. Discovery over VPN is experimental.
+
+1. Unlock the iPhone. Enable Wi-Fi, VPN and **Settings → Privacy & Security → Developer Mode**.
+2. On another screen choose **iPhone → Computer → Pair an iPhone**.
+3. Enter the phone’s Wi-Fi IPv4. Choose **Update Wi-Fi address → Nearby computer → Start iPhone pairing**.
+4. At **Ready on Wi-Fi**, select the advertised computer in Developer Mode. In the original dashboard tab, choose **Show code once**. Enter it on the iPhone and wait for **Connection verified**.
+
+<details>
+<summary>Start fresh on iPhone</summary>
+
+- Run `roamrunctl devices` on the owning computer. Verify the alias before deleting its record. For example, `roamrunctl devices remove iphone` deletes the alias `iphone`.
+- In Developer Mode, remove only the matching computer if no other pairing shares it. Preserve Xcode trust.
+- From the extracted folder use `.\\roamrunctl.exe` on Windows or `./roamrunctl` on Mac.
+
+</details>
+
+## Android
+
+**Already paired?** Check the connection port and choose **Reconnect paired phone**.
+
+Use Android 11+ and a worker with [SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools). Look for **ADB available**. Android pairs directly with the worker.
+
+1. Enable **Developer options → Wireless debugging**. Note the IP and **connection port**.
+2. In the dashboard choose **Android → Computer → Same Wi-Fi**. Enter those values.
+3. On Android select **Pair device with pairing code**. Keep the sheet open. Enter the separate **pairing port** and code in the dashboard.
+4. Choose **Pair Android**.
+
+<details>
+<summary>VPN access or starting fresh on Android</summary>
+
+- For **VPN**, use the phone’s managed VPN IP. Some devices only accept Wi-Fi. [Google’s wireless debugging guide](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi)
+- To reset, go to **Wireless debugging → Paired devices**. Select only the intended computer and choose **Forget**.
+
+</details>
 
 ## Cancel a round
 
 - Choose **End round** and dismiss the phone prompt. A saved pairing can survive cancellation.
-- If **Check both devices** appears, inspect both sides for a saved pairing before choosing **I checked both devices**. Reconnect if paired, otherwise start another round.
-- Leave **Revoke** alone unless you want to remove the computer’s dashboard access.
-
-## iPhone
-
-**Optional reset** — skip this if you want to keep a working pairing.
-
-1. On the owning computer, run `roamrunctl devices`. Verify the alias before deleting its local record. For example, `roamrunctl devices remove iphone` deletes the alias `iphone`.
-2. On the phone, open **Settings → Privacy & Security → Developer Mode**. Remove only the matching computer entry if no other pairing shares it. **Keep Xcode trust** for discovery.
-
-From the extracted folder, substitute `.\roamrunctl.exe` on Windows or `./roamrunctl` on Mac.
-
-**Pair again**
-
-1. Keep the iPhone unlocked with Wi-Fi, ZeroTier and Developer Mode on. Enroll a second Windows PC or Mac on its Wi-Fi for [Bonjour discovery](zerotier.md#first-introduction-to-a-remote-worker). Saved pairings work without this helper.
-2. On a second screen, choose **iPhone**, select the owning **Computer** and expand **Pair an iPhone**.
-3. Enter the phone’s **Wi-Fi IPv4**, choose **Update Wi-Fi address**, select **Nearby computer** and click **Start iPhone pairing**.
-4. At **Ready on Wi-Fi**, select the advertised computer in Developer Mode. In the original dashboard tab, choose **Show code once**. Enter it on the iPhone and wait for **Connection verified**.
-
-Discovery over ZeroTier is experimental. If nothing appears, check the Wi-Fi address and Bonjour access.
-
-## Android
-
-Use Android 11+ and a worker with [SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools). Check for **ADB available**.
-
-**Optional reset** — under **Developer options → Wireless debugging → Paired devices**, tap only the intended computer and choose **Forget**.
-
-1. Enable **Wireless debugging**. Note the IP and **connection port** on its main screen.
-2. Choose **Android**, select the computer and **Same Wi-Fi**. Enter that IP and connection port.
-3. On Android tap **Pair device with pairing code**. Keep the sheet open. Enter its separate **pairing port** and six-digit code in the dashboard.
-4. Choose **Pair Android**. If paired but disconnected, update the connection port and choose **Reconnect paired phone**.
-
-**ZeroTier** is experimental. Use the phone’s managed IP for this route. If Android only accepts Wi-Fi, follow [Google’s wireless debugging guide](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi).
+- If **Check both devices** appears, inspect both sides before choosing **I checked both devices**. Reconnect if paired, otherwise start another round.
 
 ## Remove a worker
 
-Choose **Revoke**, stop the worker and disable automatic startup.
+<details>
+<summary>Revoke dashboard access and stop automatic startup</summary>
 
-- **Windows** — remove the **RoamRun Worker** shortcut from `shell:startup`.
-- **Mac** — run `launchctl bootout gui/$(id -u)/eu.roamrun.worker` and remove `~/Library/LaunchAgents/eu.roamrun.worker.plist`.
+Choose **Revoke** and stop the worker.
 
-Run `roamrunctl worker leave` locally to clear registration. Phone pairings remain intact.
+- **Windows** · Remove the **RoamRun Worker** shortcut from `shell:startup`.
+- **Mac** · Run `launchctl bootout gui/$(id -u)/eu.roamrun.worker` and remove `~/Library/LaunchAgents/eu.roamrun.worker.plist`.
+
+Run `roamrunctl worker leave` locally. Phone pairings remain intact.
+
+</details>
 
 [Signed updates](../updates/README.md) · [CLI reference](../Rust/roamrunctl/README.md) · [Server setup](../server/README.md)

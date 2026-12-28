@@ -1,4 +1,6 @@
-# RoamRun ZeroTier
+# RoamRun over a private VPN
+
+Use the [dashboard and worker guide](worker.md) for PIN or QR enrollment. The standalone CLI accepts `--vpn` as an alias for `--zerotier`. The same profile format supports other [routed private IPv4 VPNs](../server/README.md#vpn-requirements). Existing file and release names retain their original spelling.
 
 This fork extends the standalone `roamrunctl` based on upstream 0.15.0. Use the
 [Windows x64, macOS Apple Silicon and Linux x64 builds](https://github.com/Lukx19/RoamRun/releases)

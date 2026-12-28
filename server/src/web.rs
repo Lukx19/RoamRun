@@ -16,6 +16,7 @@ use std::{
 use subtle::ConstantTimeEq;
 
 struct Gate {
+    local: Option<State>,
     origin: String,
     host: String,
     proxy: Option<IpAddr>,
@@ -48,6 +49,7 @@ impl Gate {
             _ => return Err("auth config"),
         };
         Ok(Self {
+            local: None,
             origin,
             host,
             proxy,
@@ -105,7 +107,10 @@ fn reply(status: u16, kind: &str, data: impl Into<Bytes>) -> Reply {
         .header("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
         .body(Full::new(data.into())).unwrap()
 }
-async fn rpc(data: &[u8]) -> Res<Vec<u8>> {
+async fn rpc(local: Option<&State>, data: &[u8]) -> Res<Vec<u8>> {
+    if let Some(state) = local {
+        return dispatch(state, data);
+    }
     let mut socket = UnixStream::connect(var("CONTROL", "/control/rr.sock"))
         .await
         .map_err(|_| DENY)?;
@@ -136,7 +141,8 @@ async fn handle(req: Request<Incoming>, ip: IpAddr, gate: &Gate) -> Result<Reply
             _ => Err(404),
         };
     }
-    if !post || path != "/api" {
+    let download = path == "/installer";
+    if !post || (!download && path != "/api") {
         return Err(403);
     }
     let n = req
@@ -155,7 +161,35 @@ async fn handle(req: Request<Incoming>, ip: IpAddr, gate: &Gate) -> Result<Reply
     if data.len() != n || data.contains(&b'\n') || serde_json::from_slice::<Value>(&data).is_err() {
         return Err(400);
     }
-    let body = rpc(&data).await.map_err(|_| 503u16)?;
+    if download {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct DownloadRequest {
+            name: String,
+            target: String,
+        }
+        let choice: DownloadRequest = serde_json::from_slice(&data).map_err(|_| 400u16)?;
+        let d = json!({"action":"profile","name":choice.name}).to_string();
+        let config: Value = serde_json::from_slice(
+            &rpc(gate.local.as_ref(), d.as_bytes())
+                .await
+                .map_err(|_| 503u16)?,
+        )
+        .map_err(|_| 503u16)?;
+        if config.get("error").is_some() {
+            return Err(409);
+        }
+        let bytes = installer::archive(&choice.target, config, &gate.origin, gate.local.is_some())
+            .await
+            .map_err(|e| if e == "busy" { 429u16 } else { 503u16 })?;
+        let mut result = reply(200, "application/zip", bytes);
+        result.headers_mut().insert(
+            "content-disposition",
+            "attachment; filename=\"RoamRun.zip\"".parse().unwrap(),
+        );
+        return Ok(result);
+    }
+    let body = rpc(gate.local.as_ref(), &data).await.map_err(|_| 503u16)?;
     let v: Value = serde_json::from_slice(&body).map_err(|_| 503u16)?;
     Ok(reply(
         if v.get("error").is_some() { 409 } else { 200 },
@@ -168,24 +202,91 @@ fn bind() -> Res<SocketAddr> {
         .parse()
         .map_err(|_| "address")
 }
-pub async fn serve() -> Res<()> {
+use tokio_rustls::{
+    TlsAcceptor,
+    rustls::{
+        ServerConfig,
+        pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    },
+};
+
+// A configured but empty or unreadable source must never fall back to another.
+fn setting(name: &str, fallback: Option<&str>) -> Res<String> {
+    let raw = env::var_os(name);
+    let path = env::var_os(format!("{name}_FILE"));
+    let legacy = if name == "DASHBOARD_SECRET" {
+        env::var_os("AUTH_FILE")
+    } else {
+        None
+    };
+    if path.is_some() && legacy.is_some() {
+        return Err("multiple file sources");
+    }
+    let value = match (raw, path.or(legacy)) {
+        (Some(_), Some(_)) => return Err("choose a value or its _FILE setting"),
+        (Some(s), None) => s.into_string().map_err(|_| "invalid value")?,
+        (None, path) => {
+            let file = path
+                .or_else(|| fallback.map(Into::into))
+                .ok_or("missing value or _FILE setting")?;
+            fs::read_to_string(file).map_err(|_| "cannot read configured file")?
+        }
+    };
+    require(!value.trim().is_empty())?;
+    Ok(value)
+}
+
+fn tls() -> Res<TlsAcceptor> {
+    let chain = setting("TLS_CERT", None)?;
+    let certs = CertificateDer::pem_slice_iter(chain.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "certificate chain")?;
+    let key = PrivateKeyDer::from_pem_slice(setting("TLS_KEY", None)?.as_bytes())
+        .map_err(|_| "invalid TLS key")?;
+    let cfg = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|_| "invalid certificate or key")?;
+    Ok(TlsAcceptor::from(Arc::new(cfg)))
+}
+
+pub async fn serve(local: Option<State>) -> Res<()> {
     let proxy = env::var("TRUSTED_PROXY")
         .ok()
         .filter(|s| !s.is_empty())
         .map(|ip| ip.parse())
         .transpose()
         .map_err(|_| "proxy")?;
-    let secret = fs::read_to_string(var("AUTH_FILE", "/run/secrets/dashboard"))
-        .map_err(|_| "missing secret")?;
-    let gate = Arc::new(Gate::new(
-        var("ORIGIN", ""),
-        proxy,
-        &var("AUTH_MODE", "basic"),
-        &secret,
-    )?);
-    let listener = TcpListener::bind(bind()?)
+    let single = local.is_some();
+    let secret = setting(
+        "DASHBOARD_SECRET",
+        (!single).then_some("/run/secrets/dashboard"),
+    )?;
+    let origin = var("ORIGIN", if single { "http://127.0.0.1:38444" } else { "" });
+    let mut gate = Gate::new(origin, proxy, &var("AUTH_MODE", "basic"), &secret)?;
+    let (address, acceptor) = if let Some(state) = local {
+        let relay = state.lock().unwrap().policy.relay.ip;
+        gate.local = Some(state);
+        require(proxy.is_none() && gate.basic)?;
+        if gate.origin.starts_with("https://") {
+            (SocketAddr::from((relay, 38444)), Some(tls()?))
+        } else {
+            require(matches!(
+                gate.origin.as_str(),
+                "http://127.0.0.1:38444" | "http://localhost:38444"
+            ))?;
+            (SocketAddr::from((Ipv4Addr::LOCALHOST, 38444)), None)
+        }
+    } else {
+        (bind()?, None)
+    };
+    let listener = TcpListener::bind(address)
         .await
         .map_err(|_| "web listener")?;
+    if single {
+        eprintln!("RoamRun ready at {}", gate.origin);
+    }
+    let gate = Arc::new(gate);
     let slots = Arc::new(tokio::sync::Semaphore::new(32));
     loop {
         let (s, peer) = listener.accept().await.map_err(|_| "accept")?;
@@ -193,37 +294,53 @@ pub async fn serve() -> Res<()> {
             continue;
         };
         let gate = gate.clone();
+        let acceptor = acceptor.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let http = service_fn(move |req| {
-                let gate = gate.clone();
-                async move {
-                    let res = handle(req, peer.ip(), &gate)
-                        .await
-                        .unwrap_or_else(|status| {
-                            let mut r = reply(status, "application/json", "{}");
-                            if status == 401 && gate.basic {
-                                r.headers_mut().insert(
-                                    "www-authenticate",
-                                    "Basic realm=\"RoamRun\"".parse().unwrap(),
-                                );
-                            }
-                            r
-                        });
-                    Ok::<_, Infallible>(res)
+            if let Some(tls) = acceptor {
+                if let Ok(Ok(stream)) = timeout(Duration::from_secs(8), tls.accept(s)).await {
+                    connection(stream, peer, gate).await;
                 }
-            });
-            let _ = timeout(
-                Duration::from_secs(8),
-                http1::Builder::new()
-                    .keep_alive(false)
-                    .max_buf_size(16384)
-                    .serve_connection(TokioIo::new(s), http),
-            )
-            .await;
+            } else {
+                connection(s, peer, gate).await;
+            }
         });
     }
 }
+async fn connection<S: AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    s: S,
+    peer: SocketAddr,
+    gate: Arc<Gate>,
+) {
+    let http = service_fn(move |req| {
+        let gate = gate.clone();
+        async move {
+            let res = timeout(Duration::from_secs(8), handle(req, peer.ip(), &gate))
+                .await
+                .unwrap_or(Err(408))
+                .unwrap_or_else(|status| {
+                    let mut r = reply(status, "application/json", "{}");
+                    if status == 401 && gate.basic {
+                        r.headers_mut().insert(
+                            "www-authenticate",
+                            "Basic realm=\"RoamRun\"".parse().unwrap(),
+                        );
+                    }
+                    r
+                });
+            Ok::<_, Infallible>(res)
+        }
+    });
+    let _ = timeout(
+        Duration::from_secs(60),
+        http1::Builder::new()
+            .keep_alive(false)
+            .max_buf_size(16384)
+            .serve_connection(TokioIo::new(s), http),
+    )
+    .await;
+}
+
 pub async fn health() -> Res<()> {
     timeout(Duration::from_secs(3), async {
         if env::var("ORIGIN").is_ok() {
@@ -231,7 +348,7 @@ pub async fn health() -> Res<()> {
                 .await
                 .map_err(|_| "web")?;
         }
-        let b = rpc(br#"{"action":"status"}"#).await?;
+        let b = rpc(None, br#"{"action":"status"}"#).await?;
         let status: Value = serde_json::from_slice(&b).map_err(|_| "status")?;
         require(status["computers"].is_array())
     })

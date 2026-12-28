@@ -35,8 +35,8 @@
 </div>
 <div id="peers">
 </div>
-<p class="help">Use + to enroll a computer. Run the worker at login to keep it available.</p>
-<a href="https://github.com/Lukx19/RoamRun/releases/tag/v0.15.0-zt.2" target="_blank" rel="noopener noreferrer">Get worker builds ↗</a>
+<p class="help">Use + to enter a PIN or get a private installer.</p>
+<a href="https://github.com/Lukx19/RoamRun/releases/tag/v0.15.0-zt.2" target="_blank" rel="noopener noreferrer">Manual downloads ↗</a>
 </aside>
 <article>
 <header class="bar">
@@ -54,7 +54,7 @@
 </span>
 <div>
 <h3 id="device">iPhone</h3>
-<small id="network">ZeroTier</small>
+<small id="network">VPN</small>
 </div>
 </div>
 <label class="picker">Computer<select id="host">
@@ -96,7 +96,7 @@
 </svg>
 <span id="from">Computer</span>
 </div>
-<span class="line" id="transport">ZeroTier</span>
+<span class="line" id="transport">VPN</span>
 <div>
 <svg viewBox="0 0 24 24" aria-hidden="true">
 <rect x="6" y="2" width="12" height="20" rx="3"/>
@@ -118,7 +118,7 @@
 </label>
 <p class="help" id="nearHint">
 </p>
-<p class="help">Keep this tab visible on a second screen. On the iPhone, open Settings → Privacy &amp; Security → Developer Mode. Discovery over ZeroTier is experimental.</p>
+<p class="help">Keep this tab visible on a second screen. On the iPhone, open Settings → Privacy &amp; Security → Developer Mode. Discovery over VPN is experimental.</p>
 <button id="pair" class="wide" disabled>Start iPhone pairing</button>
 </details>
 </div>
@@ -126,14 +126,14 @@
 
 <label>Connection<select id="route">
 <option value="wifi">Same Wi-Fi</option>
-<option value="zt">ZeroTier · experimental</option>
+<option value="zt">VPN · experimental</option>
 </select>
 </label>
 <label id="addrLabel" for="address">Android Wi-Fi address</label>
 <input id="address" autocomplete="off" inputmode="decimal" placeholder="Phone IPv4">
 <label>Connection port<input id="connect" inputmode="numeric" maxlength="5" autocomplete="off">
 </label>
-<p class="help">Use the main port under Developer options → Wireless debugging. For ZeroTier, use the phone’s managed IP instead of its Wi-Fi IP. Some devices accept Wi-Fi only.</p>
+<p class="help">Use the main port under Developer options → Wireless debugging. For VPN, use the phone’s managed IP instead of its Wi-Fi IP. Some devices accept Wi-Fi only.</p>
 <button id="reconnect" class="secondary wide" disabled>Reconnect paired phone</button>
 <div class="divider">
 </div>
@@ -153,12 +153,40 @@
 <h2>Enroll computer</h2>
 <button class="secondary small" id="close">Close</button>
 </div>
+<p id="enrollError" role="alert" hidden></p>
 <div id="choose">
-<p>Choose an approved ZeroTier computer.</p>
-<select id="target" aria-label="Computer">
-</select>
-<p class="help">Download the matching worker build and extract it. Run worker-windows.ps1 in PowerShell or worker-mac.command in Terminal.</p>
-<button id="issue" class="wide">Create invitation</button>
+<form id="lookupForm">
+<label for="workerPin">PIN on the computer</label>
+<div class="pinbar">
+<input id="workerPin" type="text" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000 000" required>
+<button id="lookup" type="submit">Review</button>
+</div>
+<p class="help">Enter six digits or scan the worker’s QR with your phone camera. Codes expire in five minutes.</p>
+</form>
+<details id="getInstaller">
+<summary>Set up a new computer</summary>
+<label>Computer<select id="target"></select></label>
+<label>Version<select id="platform">
+<option value="windows-x64">Windows · x64</option>
+<option value="macos-arm64">Mac · Apple silicon</option>
+<option value="macos-x64">Mac · Intel</option>
+</select></label>
+<button id="download" class="wide">Download private installer</button>
+<p id="installHelp" class="help"></p>
+<details id="legacy"><summary>Use a manual invitation</summary>
+<p class="help">For an older worker that asks you to paste an invitation.</p>
+<button id="issue" class="secondary wide">Create invitation</button>
+</details>
+</details>
+</div>
+<div id="preview" hidden>
+<h3 id="workerName"></h3>
+<p id="workerPlatform"></p>
+<p>Approve only if this fingerprint matches the one on the computer.</p>
+<code id="workerFingerprint"></code>
+<p id="workerExpiry" class="help"></p>
+<button class="wide" id="confirmWorker">Approve computer</button>
+<button class="wide secondary" id="back">Use another PIN</button>
 </div>
 <div id="invited" hidden>
 <p>Paste this private invitation into the worker’s enrollment prompt within five minutes. It works only from the selected computer.</p>

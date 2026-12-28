@@ -21,6 +21,7 @@ mod view;
 mod wire;
 mod zerotier;
 mod worker;
+mod enrollment;
 
 use clap::{Args, Parser, Subcommand};
 use lines::{Device, Offer, DEVICE_KEYS};

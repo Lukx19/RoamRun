@@ -127,3 +127,126 @@ fn corrupt_registry_fails_closed() {
         .is_err()
     );
 }
+
+fn display(l: &mut Lab, key: &SigningKey, token: &str, t: u64) -> Value {
+    let mut r = packet(key, token);
+    let mut b: Value = serde_json::from_str(field(&r, "body").unwrap()).unwrap();
+    b["at"] = json!(t);
+    r["body"] = json!(b.to_string());
+    r["sig"] = json!(B64.encode(key.sign(format!("rr-worker-v1\n{b}").as_bytes()).to_bytes()));
+    let out = l.poll(l.policy.host.ip, &r, t).unwrap();
+    serde_json::from_str(field(&out, "body").unwrap()).unwrap()
+}
+fn request() -> String {
+    format!("code-v1:{}", URL.encode([7; 24]))
+}
+#[test]
+fn pin_requires_live_worker_explicit_review_and_matching_ticket() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    let key = SigningKey::from_bytes(&[3; 32]);
+    let profile = l
+        .owner(json!({"action":"profile","name":"desk"}), T)
+        .unwrap();
+    assert_eq!(profile.as_object().unwrap().len(), 4);
+    assert!(profile.get("token").is_none());
+    let first = display(&mut l, &key, &request(), T);
+    let pin = field(&first, "pin").unwrap();
+    assert_eq!(pin.len(), 6);
+    assert_eq!(display(&mut l, &key, &request(), T + 2000)["pin"], pin);
+    assert!(
+        l.poll(
+            l.policy.host.ip,
+            &packet(&SigningKey::from_bytes(&[4; 32]), &request()),
+            T + 2000
+        )
+        .is_err()
+    );
+    let status = l.owner(json!({"action":"status"}), T + 2000).unwrap();
+    assert!(status["computers"][0]["pending"].is_null());
+    assert!(status["computers"][0].get("pin").is_none());
+    assert!(
+        l.owner(
+            json!({"action":"confirm","name":"desk","ticket":""}),
+            T + 2000
+        )
+        .is_err()
+    );
+    let lookup = json!({"action":"lookup","pin":pin});
+    let stale = l.owner(lookup.clone(), T + 2000).unwrap();
+    let ok = l.owner(lookup, T + 2000).unwrap();
+    assert!(l.store.db.accounts.is_empty());
+    assert!(
+        l.owner(
+            json!({"action":"confirm","name":"desk","ticket":stale["ticket"]}),
+            T + 2000
+        )
+        .is_err()
+    );
+    assert!(
+        l.owner(
+            json!({"action":"confirm","name":"near","ticket":ok["ticket"]}),
+            T + 2000
+        )
+        .is_err()
+    );
+    let confirm = json!({"action":"confirm","name":"desk","ticket":ok["ticket"]});
+    l.owner(confirm.clone(), T + 2000).unwrap();
+    assert!(l.owner(confirm, T + 2000).is_err());
+    assert!(
+        l.owner(json!({"action":"lookup","pin":pin}), T + 2000)
+            .is_err()
+    );
+    assert_eq!(
+        display(&mut l, &key, &request(), T + 3000)["state"],
+        "approved"
+    );
+    assert_eq!(lab(dir.path()).store.db.accounts.len(), 1);
+}
+#[test]
+fn pin_expires_on_disconnect_deadline_or_restart_and_guesses_are_limited() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    let key = SigningKey::from_bytes(&[2; 32]);
+    let offer = display(&mut l, &key, &request(), T);
+    let lookup = json!({"action":"lookup","pin":offer["pin"]});
+    let wrong = if offer["pin"] == "000000" {
+        "123456"
+    } else {
+        "000000"
+    };
+    for _ in 0..5 {
+        assert!(l.owner(json!({"action":"lookup","pin":wrong}), T).is_err());
+    }
+    assert_eq!(l.owner(lookup.clone(), T).unwrap_err(), "rate-limited");
+    l.sweep(T + 15000);
+    assert!(!l.codes.waiting("desk"));
+    let mut l = lab(dir.path());
+    assert!(l.owner(lookup, T).is_err());
+    let offer = display(&mut l, &key, &request(), T);
+    for sec in (10..300).step_by(10) {
+        assert_eq!(
+            display(&mut l, &key, &request(), T + sec * 1000)["pin"],
+            offer["pin"]
+        )
+    }
+    assert!(
+        l.owner(json!({"action":"lookup","pin":offer["pin"]}), T + 300000)
+            .is_err()
+    );
+}
+#[test]
+fn routed_vpn_assignments_accept_host_routes_not_public_ips() {
+    let mut p: Value = serde_json::from_str(include_str!("../policy.example.json")).unwrap();
+    p["host"]["ip"] = json!("100.72.6.1");
+    p["relay"]["ip"] = json!("100.99.4.2");
+    let dir = tempdir().unwrap();
+    let l = Lab::new(serde_json::from_value(p.clone()).unwrap(), dir.path()).unwrap();
+    assert!(l.policy.on_vpn("100.126.3.8".parse().unwrap()));
+    p["android_vpn"] = json!(["10.99.1.45"]);
+    let l = Lab::new(serde_json::from_value(p.clone()).unwrap(), dir.path()).unwrap();
+    assert!(l.policy.on_vpn("10.99.1.45".parse().unwrap()));
+    assert!(!l.policy.on_vpn("10.99.1.46".parse().unwrap()));
+    p["host"]["ip"] = json!("100.128.0.1");
+    assert!(Lab::new(serde_json::from_value(p).unwrap(), dir.path()).is_err());
+}

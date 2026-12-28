@@ -17,7 +17,7 @@ services:
     environment:
       WORKER_BIND: "0.0.0.0"
     ports:
-      - "${ZEROTIER_IP:?Set the host ZeroTier IPv4}:41830:41830/tcp"
+      - "${VPN_IP:-${ZEROTIER_IP:-missing-vpn-ip}}:41830:41830/tcp"
     networks: [workers]
     volumes:
       - state:/state
@@ -32,6 +32,7 @@ services:
     networks: [web]
     environment:
       ORIGIN: "${ORIGIN:-http://127.0.0.1:38444}"
+      DASHBOARD_SECRET_FILE: /run/secrets/dashboard
       AUTH_MODE: "${AUTH_MODE:-basic}"
       TRUSTED_PROXY: "${TRUSTED_PROXY:-}"
     secrets: [dashboard]
@@ -39,12 +40,13 @@ services:
       - "127.0.0.1:38444:38444/tcp"
     volumes:
       - control:/control:ro
+      - ./workers:/workers:ro
 networks:
   workers: {}
   web: {}
 secrets:
   dashboard:
-    file: ./dashboard.secret
+    file: "${DASHBOARD_SECRET_FILE:-./dashboard.secret}"
 volumes:
   state: {}
   control: {}

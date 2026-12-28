@@ -1,10 +1,11 @@
 use crate::*;
-use registry::{Policy, Store, local, same_net};
+use registry::{Policy, Store, local, vpn_ip};
 use std::collections::HashMap;
 use subtle::ConstantTimeEq;
 use tokio::{net::TcpStream, sync::watch};
 
 pub struct Lab {
+    pub codes: enrollment::Codes,
     pub policy: Policy,
     pub store: Store,
     pub current: Option<Attempt>,
@@ -63,6 +64,7 @@ impl Lab {
     pub fn new(policy: Policy, dir: &Path) -> Res<Self> {
         let store = Store::load(dir, &policy)?;
         Ok(Self {
+            codes: Default::default(),
             policy,
             store,
             current: None,
@@ -108,6 +110,7 @@ impl Lab {
         });
     }
     pub fn sweep(&mut self, t: u64) {
+        self.codes.sweep(t);
         self.invites
             .retain(|_, r| r["until"].as_u64().unwrap_or_default() > t);
         self.nonces.retain(|_, until| *until > t);
@@ -134,7 +137,7 @@ impl Lab {
             let offer=self.invites.get(n).unwrap_or(&Value::Null);
             let online=self.online(n,t);
             json!({"name":n,"enrolled":self.store.db.accounts.contains_key(n),"online":online,
-                "pending":offer["request"]["fingerprint"],"platform":r["platform"].as_str().or(offer["request"]["platform"].as_str()),
+                "awaitingCode":self.codes.waiting(n),"pending":offer["request"]["fingerprint"],"platform":r["platform"].as_str().or(offer["request"]["platform"].as_str()),
                 "arch":r["arch"],"revision":r["revision"],"adb":r["adb"]==true,"saved":r["saved"],
                 "near":online&&r["near"]==true,"wrap":online.then_some(&r["wrap"]),"last":r["last"],"android":self.store.db.android.get(n)})
         }).collect();
@@ -157,7 +160,13 @@ impl Lab {
             self.live.remove(name);
         } else {
             require(!self.store.db.accounts.contains_key(name))?;
+            if action == "profile" {
+                return Ok(Some(
+                    json!({"name":name,"ip":p.ip,"server":self.policy.relay.ip,"key":B64.encode(self.store.signer.verifying_key().as_bytes())}),
+                ));
+            }
             if action == "invite" {
+                require(!self.codes.waiting(name))?;
                 let until = t + 300000;
                 let offer = json!({"config":{"name":name,"ip":p.ip,"server":self.policy.relay.ip,
                     "key":B64.encode(self.store.signer.verifying_key().as_bytes())},
@@ -177,6 +186,7 @@ impl Lab {
             });
         }
         self.invites.remove(name);
+        self.codes.remove(name);
         Ok(None)
     }
     pub fn owner(&mut self, d: Value, t: u64) -> Res<Value> {
@@ -188,7 +198,9 @@ impl Lab {
             "cancel" => &["id"],
             "review" => &["confirm"],
             "lan" => &["lan"],
-            "invite" | "revoke" => &["name"],
+            "profile" | "invite" | "revoke" => &["name"],
+            "lookup" => &["pin"],
+            "confirm" => &["name", "ticket"],
             "approve" => &["name", "fingerprint"],
             "pair" => &["host", "id", "wrap", "claim", "near"],
             "test" => &["host", "id"],
@@ -231,7 +243,7 @@ impl Lab {
             }
             "lan" => {
                 let ip = addr(&d["lan"])?;
-                if same_net(ip, self.policy.relay.ip) || self.policy.reserved(ip) {
+                if self.policy.on_vpn(ip) || self.policy.reserved(ip) {
                     return Err("check-address");
                 }
                 self.store.change(|db| db.lan = ip);
@@ -239,7 +251,9 @@ impl Lab {
                     r["near"] = json!(false)
                 }
             }
-            "invite" | "approve" | "revoke" => {
+            "lookup" => return self.review_code(&d, t),
+            "confirm" => self.confirm_code(&d)?,
+            "profile" | "invite" | "approve" | "revoke" => {
                 if let Some(reply) = self.enroll(action, &d, t)? {
                     return Ok(reply);
                 }
@@ -324,11 +338,16 @@ impl Lab {
                 if h["adb"] != true {
                     return Err("no-adb");
                 }
-                let ip = addr(&d["address"])?;
+                let ip: Ipv4Addr = field(d, "address")?.parse().map_err(|_| "check-address")?;
+                if !vpn_ip(ip) {
+                    return Err("check-address");
+                }
                 if self.policy.reserved(ip) || !port(&d["connect"]) {
                     return Err("check-address");
                 }
-                if d["overlay"].as_bool() != Some(same_net(ip, self.policy.relay.ip)) {
+                if d["overlay"].as_bool() != Some(self.policy.on_vpn(ip))
+                    || (!self.policy.on_vpn(ip) && !local(ip))
+                {
                     return Err("check-network");
                 }
                 let data = json!({"address":ip,"connect":d["connect"],"overlay":d["overlay"]});
