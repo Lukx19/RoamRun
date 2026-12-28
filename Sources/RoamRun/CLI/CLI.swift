@@ -10,6 +10,7 @@ enum CLI {
     }
 
     nonisolated static let commands: Set<String> = deviceCommands.union([
+        "worker",
         "devices",
         "pair",
         "up",
@@ -106,6 +107,7 @@ enum CLI {
     AI agents: `roamrun init` installs the RoamRun skill for Claude Code, Codex,
     Cursor, Gemini CLI and Copilot (`roamrun init --print` to read it now).
 
+      worker --help                  Enroll this Mac or run the dashboard worker in the foreground
       devices [--json]               List saved devices (with UDID) and their bridge status
       devices export <name>          A saved device as a line for another Mac: no key, no UDID
       devices add <line> [--as <name>] [--replace <name>] [--peer <Tailscale name>]
@@ -219,6 +221,13 @@ enum CLI {
                 }
                 FileHandle.standardError.write(Data("roamrun: unknown command “\(args[0])”\n\n\(usage)\n".utf8))
                 exit(2)
+            }
+            if args[0] == "worker" {
+                let helper = DashboardWorker.executable.path
+                guard FileManager.default.isExecutableFile(atPath: helper) else {
+                    fail("Missing bundled worker. Use the installed RoamRun application.")
+                }
+                exec([helper] + args)
             }
             if wantsHelp(args) {
                 print(usage)

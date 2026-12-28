@@ -30,7 +30,13 @@ all: app
 build: device-lib
 	xcrun --sdk macosx swift build -c release $(if $(SNAPSHOT),-Xswiftc -DSNAPSHOT)
 
-app: build
+# Keep the worker inside the signed app. The command-line entry point and
+# menu window both run this exact helper, with the same per-user identity.
+.PHONY: dashboard-helper
+dashboard-helper:
+	cd Rust/roamrunctl && RR_REVISION=$$(git rev-parse HEAD 2>/dev/null || echo development) $(CARGO) build --release --locked --target-dir $(CURDIR)/.build/dashboard
+
+app: build dashboard-helper
 	rm -rf $(BUNDLE)
 	mkdir -p $(BUNDLE)/Contents/MacOS
 	# SwiftPM records the deployment target (13.0) as the SDK version, which
@@ -45,6 +51,10 @@ app: build
 	cp Resources/AppIcon.icns $(BUNDLE)/Contents/Resources/
 	cp skills/roamrun/SKILL.md $(BUNDLE)/Contents/Resources/roamrun-skill.md
 	cp THIRD-PARTY-LICENSES.txt $(BUNDLE)/Contents/Resources/
+	cp Rust/roamrunctl/THIRD-PARTY-LICENSES.txt $(BUNDLE)/Contents/Resources/roamrunctl-licenses.txt
+	mkdir -p $(BUNDLE)/Contents/Helpers
+	install -m 755 .build/dashboard/release/roamrunctl $(BUNDLE)/Contents/Helpers/roamrunctl
+	codesign -s "$(SIGN_ID)" $(SIGN_FLAGS) $(BUNDLE)/Contents/Helpers/roamrunctl $(if $(SIGN_FOUND),|| codesign -s - --force --options runtime $(BUNDLE)/Contents/Helpers/roamrunctl)
 	codesign -s "$(SIGN_ID)" $(SIGN_FLAGS) $(BUNDLE) $(if $(SIGN_FOUND),|| { echo "couldn't sign with $(SIGN_ID): signing ad hoc"; codesign -s - --force --options runtime $(BUNDLE); })
 	@echo "Built $(BUNDLE)"
 

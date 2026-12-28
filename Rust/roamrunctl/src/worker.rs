@@ -23,8 +23,15 @@ use std::{
 
 #[derive(clap::Subcommand)]
 pub enum Action {
-    /// Paste the one-time invitation from the private dashboard
+    #[command(hide = true)]
     Enroll,
+    // The Mac app supplies an inherited local socket. Never emit a PIN on stdout.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Dashboard {
+        #[arg(long)]
+        profile: Option<PathBuf>,
+    },
     /// Show a dashboard PIN and QR from a private installer profile
     Code {
         #[arg(long)]
@@ -549,11 +556,14 @@ fn launch(dir: &Path, worker: &mut Agent, job: &Value) -> Result<Running> {
         deadline: Instant::now() + Duration::from_secs(450),
     })
 }
-fn supervise(dir: &Path, mut agent: Agent) -> Result<()> {
+fn supervise(dir: &Path, mut agent: Agent, mut connected: impl FnMut() -> bool) -> Result<()> {
     let mut running: Option<Running> = None;
     let mut event = Value::Null;
     let mut last = Instant::now();
     loop {
+        if !connected() {
+            return Ok(());
+        }
         if let Some(run) = running.as_mut() {
             if last.elapsed() > Duration::from_secs(18) || Instant::now() > run.deadline {
                 event = json!({"id":run.id,"stage":"failed"});
@@ -572,6 +582,9 @@ fn supervise(dir: &Path, mut agent: Agent) -> Result<()> {
             thread::sleep(Duration::from_secs(3));
             continue;
         };
+        if !connected() {
+            return Ok(());
+        }
         last = Instant::now();
         if reply.state != "approved" {
             return Err("registration revoked or expired");
@@ -604,9 +617,66 @@ struct Bootstrap {
     origin: String,
 }
 
-fn enroll_code(dir: &Path, profile: &Path) -> Result<()> {
+// Both the terminal and app use the same signed enrollment, storage and lock.
+enum Screen {
+    Terminal,
+    #[cfg(unix)]
+    App(std::os::unix::net::UnixStream),
+}
+impl Screen {
+    #[cfg(unix)]
+    fn app() -> Result<Self> {
+        use std::os::fd::AsFd;
+        let fd = io::stdin()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|_| INVALID)?;
+        let socket = std::os::unix::net::UnixStream::from(fd);
+        if !socket.peer_addr().is_ok_and(|a| a.is_unnamed())
+            || !socket.local_addr().is_ok_and(|a| a.is_unnamed())
+        {
+            return Err(INVALID);
+        }
+        socket.set_nonblocking(true).map_err(|_| INVALID)?;
+        Ok(Self::App(socket))
+    }
+
+    fn connected(&mut self) -> bool {
+        match self {
+            Self::Terminal => true,
+            #[cfg(unix)]
+            Self::App(stream) => {
+                matches!(stream.read(&mut [0u8]), Err(ref e) if e.kind()==io::ErrorKind::WouldBlock)
+            }
+        }
+    }
+
+    fn present(&mut self, origin: &str, name: &str, fingerprint: &str, pin: &str) -> Result<()> {
+        if pin.len() != 6 || !pin.bytes().all(|d| d.is_ascii_digit()) {
+            return Err(INVALID);
+        }
+        match self {
+            Self::Terminal => {
+                note!("Computer: {name}");
+                note!("Fingerprint: {fingerprint}");
+                if !crate::enrollment::show(origin, pin) {
+                    return Err(INVALID);
+                }
+            }
+            #[cfg(unix)]
+            Self::App(stream) => {
+                let message =
+                    json!({"name":name,"origin":origin,"fingerprint":fingerprint,"pin":pin});
+                writeln!(stream, "{message}").map_err(|_| INVALID)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn enroll_code(dir: &Path, profile: &Path, mut screen: Screen) -> Result<()> {
     use std::io::IsTerminal;
-    if !io::stderr().is_terminal() {
+    if matches!(screen, Screen::Terminal) && !io::stderr().is_terminal() {
         return Err("open the installer in an interactive terminal");
     }
     let mut bytes = Vec::new();
@@ -658,7 +728,7 @@ fn enroll_code(dir: &Path, profile: &Path) -> Result<()> {
     let request = format!("code-v1:{}", URL.encode(random::<24>()?));
     let mut shown = None;
     let limit = Instant::now() + Duration::from_secs(300);
-    while Instant::now() < limit {
+    while Instant::now() < limit && screen.connected() {
         let reply = match agent.poll(&request, &Value::Null) {
             Err(NET) if shown.is_some() => {
                 thread::sleep(Duration::from_secs(2));
@@ -674,14 +744,14 @@ fn enroll_code(dir: &Path, profile: &Path) -> Result<()> {
                         return Err("enrollment expired; reopen the installer");
                     }
                 } else {
-                    note!("Computer: {}", agent.cfg.name);
-                    note!(
-                        "Fingerprint: {}",
-                        URL.encode(&Sha256::digest(agent.signing.verifying_key().as_bytes())[..12])
-                    );
-                    if !crate::enrollment::show(&origin, &pin) {
-                        return Err(INVALID);
-                    }
+                    screen.present(
+                        &origin,
+                        &agent.cfg.name,
+                        &URL.encode(
+                            &Sha256::digest(agent.signing.verifying_key().as_bytes())[..12],
+                        ),
+                        &pin,
+                    )?;
                     shown = Some(pin);
                 }
             }
@@ -704,7 +774,7 @@ fn operation(action: Action) -> Result<()> {
     let file = dir.join("server.json");
     match action {
         Action::One => one(&dir),
-        Action::Code { profile } => enroll_code(&dir, &profile),
+        Action::Code { profile } => enroll_code(&dir, &profile, Screen::Terminal),
         Action::Leave => {
             if file.exists() {
                 fs::remove_file(&file).map_err(|_| STORAGE)?
@@ -766,27 +836,39 @@ fn operation(action: Action) -> Result<()> {
             }
             Err(INVALID)
         }
-        Action::Run => {
-            if std::env::var_os(crate::PROXY).is_some() {
-                return Err("disable the device proxy first");
+        Action::Run => run_worker(&dir, Screen::Terminal),
+        #[cfg(unix)]
+        Action::Dashboard { profile } => {
+            let screen = Screen::app()?;
+            match profile {
+                Some(path) => enroll_code(&dir, &path, screen),
+                None => run_worker(&dir, screen),
             }
-            let lock = fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(dir.join("running.lock"))
-                .map_err(|_| STORAGE)?;
-            lock.try_lock().map_err(|_| "another worker is running")?;
-            let agent = Agent {
-                cfg: cfg_at(&dir)?,
-                signing: zerotier::secret(&key).map_err(|_| STORAGE)?,
-                phone: None,
-                wrapping: ephemeral()?,
-            };
-            supervise(&dir, agent)
         }
     }
 }
+
+fn run_worker(dir: &Path, mut screen: Screen) -> Result<()> {
+    let key = dir.join("worker.key");
+    if std::env::var_os(crate::PROXY).is_some() {
+        return Err("disable the device proxy first");
+    }
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("running.lock"))
+        .map_err(|_| STORAGE)?;
+    lock.try_lock().map_err(|_| "another worker is running")?;
+    let agent = Agent {
+        cfg: cfg_at(dir)?,
+        signing: zerotier::secret(&key).map_err(|_| STORAGE)?,
+        phone: None,
+        wrapping: ephemeral()?,
+    };
+    supervise(dir, agent, || screen.connected())
+}
+
 pub fn run(action: Action) -> i32 {
     match operation(action) {
         Ok(()) => 0,
@@ -800,6 +882,27 @@ pub fn run(action: Action) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn app_display_is_local_and_stops_when_its_owner_disconnects() {
+        use std::os::unix::net::UnixStream;
+        let (writer, reader) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        let mut screen = Screen::App(writer);
+        assert!(screen.connected());
+        assert!(screen
+            .present("https://dashboard.example", "desk", "test", "123")
+            .is_err());
+        screen
+            .present("https://dashboard.example", "desk", "test", "001234")
+            .unwrap();
+        let line = BufReader::new(reader).lines().next().unwrap().unwrap();
+        let decoded: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(decoded["pin"], "001234");
+        assert_eq!(decoded["fingerprint"], "test");
+        assert!(!screen.connected());
+    }
+
     #[test]
     fn display_is_bound_to_attempt_and_private_key() {
         let k = ephemeral().unwrap();
