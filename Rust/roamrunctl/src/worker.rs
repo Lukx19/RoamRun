@@ -29,9 +29,13 @@ pub enum Action {
     #[cfg(unix)]
     #[command(hide = true)]
     Dashboard {
+        #[arg(long, conflicts_with = "profile")]
+        join: Option<String>,
         #[arg(long)]
         profile: Option<PathBuf>,
     },
+    /// Join your trusted HTTPS dashboard by PIN, then run until stopped
+    Join { url: String },
     /// Show a dashboard PIN and QR from a private installer profile
     Code {
         #[arg(long)]
@@ -82,6 +86,7 @@ struct Packet {
 }
 #[derive(Deserialize)]
 struct Reply {
+    name: Option<String>,
     nonce: String,
     at: u64,
     state: String,
@@ -674,11 +679,71 @@ impl Screen {
     }
 }
 
-fn enroll_code(dir: &Path, profile: &Path, mut screen: Screen) -> Result<()> {
-    use std::io::IsTerminal;
-    if matches!(screen, Screen::Terminal) && !io::stderr().is_terminal() {
-        return Err("open the installer in an interactive terminal");
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Discovery {
+    server: Ipv4Addr,
+    key: String,
+}
+
+fn trusted_origin(url: &str) -> Result<&str> {
+    let origin = url.strip_suffix('/').unwrap_or(url);
+    if !origin.starts_with("https://") || !crate::enrollment::origin_ok(origin) {
+        return Err("use the trusted dashboard HTTPS origin without a path or credentials");
     }
+    Ok(origin)
+}
+
+fn discover(url: &str) -> Result<Bootstrap> {
+    const FAILED: &str = "could not verify the dashboard URL; check HTTPS, VPN and WORKER_JOIN";
+    let origin = trusted_origin(url)?;
+    let tls = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .build();
+    let client = ureq::Agent::config_builder()
+        .tls_config(tls)
+        .https_only(true)
+        .proxy(None)
+        .max_redirects(0)
+        .max_response_header_size(16384)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .new_agent();
+    let mut reply = client
+        .get(format!("{origin}/.well-known/roamrun"))
+        .call()
+        .map_err(|_| FAILED)?;
+    if reply.status() != 200 || reply.body().mime_type() != Some("application/json") {
+        return Err(FAILED);
+    }
+    let bytes = reply
+        .body_mut()
+        .with_config()
+        .limit(1024)
+        .read_to_vec()
+        .map_err(|_| FAILED)?;
+    let Discovery { server, key } = serde_json::from_slice(&bytes).map_err(|_| FAILED)?;
+    let (ip, _) = route_to(server, true).ok_or(BAD_ROUTE)?;
+    Ok(Bootstrap {
+        origin: origin.to_owned(),
+        config: Config {
+            name: String::new(),
+            ip,
+            server,
+            key,
+        },
+    })
+}
+
+fn alias_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 48
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn enroll_code(dir: &Path, profile: &Path, screen: Screen) -> Result<()> {
     let mut bytes = Vec::new();
     fs::File::open(profile)
         .map_err(|_| INVALID)?
@@ -688,14 +753,18 @@ fn enroll_code(dir: &Path, profile: &Path, mut screen: Screen) -> Result<()> {
     if bytes.len() > 2048 {
         return Err(INVALID);
     }
-    let Bootstrap { config, origin } = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    let bootstrap: Bootstrap = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    enroll(dir, bootstrap, screen, false)
+}
+
+fn enroll(dir: &Path, bootstrap: Bootstrap, mut screen: Screen, joining: bool) -> Result<()> {
+    use std::io::IsTerminal;
+    if matches!(screen, Screen::Terminal) && !io::stderr().is_terminal() {
+        return Err("open an interactive terminal to enroll");
+    }
+    let Bootstrap { config, origin } = bootstrap;
     if !crate::enrollment::origin_ok(&origin)
-        || config.name.is_empty()
-        || config.name.len() > 48
-        || !config
-            .name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || (!joining && !alias_ok(&config.name))
         || !zerotier::vpn_ip(config.ip)
         || !zerotier::vpn_ip(config.server)
         || VerifyingKey::from_bytes(&decode(&config.key)?)
@@ -736,6 +805,22 @@ fn enroll_code(dir: &Path, profile: &Path, mut screen: Screen) -> Result<()> {
             }
             result => result?,
         };
+        if joining {
+            // Alias comes only from the verified, nonce-bound reply to our signed poll.
+            let name = reply
+                .name
+                .as_deref()
+                .filter(|n| alias_ok(n))
+                .ok_or(INVALID)?;
+            if agent.cfg.name.is_empty() {
+                if reply.state != "display" {
+                    return Err("join requires a new PIN; check previous enrollment");
+                }
+                agent.cfg.name = name.to_owned();
+            } else if name != agent.cfg.name {
+                return Err(INVALID);
+            }
+        }
         match reply.state.as_str() {
             "display" => {
                 let pin = reply.pin.ok_or(INVALID)?;
@@ -765,7 +850,7 @@ fn enroll_code(dir: &Path, profile: &Path, mut screen: Screen) -> Result<()> {
         }
         thread::sleep(Duration::from_secs(2));
     }
-    Err("code expired; reopen the installer for a fresh code")
+    Err("code expired; restart enrollment for a fresh code")
 }
 
 fn operation(action: Action) -> Result<()> {
@@ -774,6 +859,18 @@ fn operation(action: Action) -> Result<()> {
     let file = dir.join("server.json");
     match action {
         Action::One => one(&dir),
+        Action::Join { url } => {
+            use std::io::IsTerminal;
+            if file.exists() {
+                return Err("already enrolled; use worker run");
+            }
+            if !io::stderr().is_terminal() {
+                return Err("open an interactive terminal to enroll");
+            }
+            enroll(&dir, discover(&url)?, Screen::Terminal, true)?;
+            note!("Worker running. Leave this window open. Press Ctrl+C to stop.");
+            run_worker(&dir, Screen::Terminal)
+        }
         Action::Code { profile } => enroll_code(&dir, &profile, Screen::Terminal),
         Action::Leave => {
             if file.exists() {
@@ -838,8 +935,14 @@ fn operation(action: Action) -> Result<()> {
         }
         Action::Run => run_worker(&dir, Screen::Terminal),
         #[cfg(unix)]
-        Action::Dashboard { profile } => {
+        Action::Dashboard { profile, join } => {
             let screen = Screen::app()?;
+            if let Some(url) = join {
+                if file.exists() {
+                    return Err("already enrolled; use Start");
+                }
+                return enroll(&dir, discover(&url)?, screen, true);
+            }
             match profile {
                 Some(path) => enroll_code(&dir, &path, screen),
                 None => run_worker(&dir, screen),
@@ -882,6 +985,32 @@ pub fn run(action: Action) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn join_origin_and_discovery_are_strict() {
+        assert_eq!(
+            trusted_origin("https://desk.example:38444/").unwrap(),
+            "https://desk.example:38444"
+        );
+        for bad in [
+            "http://localhost:38444",
+            "https://u@desk",
+            "https://desk/?q",
+            "https://desk/#fragment",
+            "https://desk/path",
+            "file:///tmp/x",
+            "https://desk:0",
+        ] {
+            assert!(trusted_origin(bad).is_err());
+        }
+        assert!(serde_json::from_str::<Discovery>(
+            r#"{"server":"10.1.1.1","key":"x","name":"desk"}"#
+        )
+        .is_err());
+        for bad in ["", "../desk", "bad alias", "desk/other"] {
+            assert!(!alias_ok(bad));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn app_display_is_local_and_stops_when_its_owner_disconnects() {

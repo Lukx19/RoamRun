@@ -17,28 +17,30 @@ Workers connect out. They need no new inbound TCP port. If you already have a da
 
 ## Enroll a computer
 
-**Already enrolled?** Choose **Start** in the Mac app or use the run command below. Check **Online** on the dashboard. Run one worker per user account.
+**New computer** · Use the [latest fork release](https://github.com/Lukx19/RoamRun/releases). Connect to your VPN. Your server must have [URL enrollment enabled](../server/README.md#enable-url-enrollment) and recognize this computer’s VPN address.
 
-1. **Download** · Connect to your VPN. In your dashboard choose **+ → Set up a new computer**, select the computer and platform, then **Download private installer**. Extract `roamrun.json`. Skip the installer if you already have [this fork's app or CLI](https://github.com/Lukx19/RoamRun/releases).
-2. **Display a PIN** · Use one row below. Keep the enrollment screen open.
+1. **Join** · Choose one option below. Replace `https://dashboard.example` with the exact address of your trusted dashboard. Never use an address supplied by a stranger.
 
-| Computer | First enrollment | Run after approval |
-| --- | --- | --- |
-| Mac app | Menu bar → **Dashboard Worker… → Choose Profile…** → select `roamrun.json` | Starts automatically |
-| Mac with the app’s CLI link | `roamrun worker code --profile ./roamrun.json` | `roamrun worker run` |
-| Windows PowerShell | `.\roamrunctl.exe worker code --profile .\roamrun.json` | `.\roamrunctl.exe worker run` |
+| Computer | First enrollment |
+| --- | --- |
+| Mac app | Menu bar → **Dashboard Worker…** → enter the HTTPS address → **Join** |
+| Mac terminal with the app CLI | `roamrun worker join https://dashboard.example` |
+| Windows PowerShell, from the CLI folder | `.\roamrunctl.exe worker join https://dashboard.example` |
+| Linux or standalone Mac CLI | `./roamrunctl worker join https://dashboard.example` |
 
-3. **Review** · Scan the QR or choose **+** and enter the six digits within five minutes. Select **Review**.
-4. **Approve** · Compare the computer and fingerprint with the worker screen. If they match, select **Approve computer**. Start the CLI worker if needed. Leave its terminal open.
+2. **Review** · Scan the QR or open **+** on the signed-in dashboard, enter the six digits within five minutes and select **Review**.
+3. **Approve** · Match the computer and fingerprint with the worker screen. Choose **Approve computer**. Watch for **Online**. The worker starts automatically. Leave the app or terminal open.
 
-Keep the ZIP and profile private. The Mac app resumes the worker when it opens. **Stop Worker** disables resume. Finish any active work before stopping or quitting.
+**Already enrolled?** Choose **Start** in the Mac app. In a terminal use `roamrun worker run` or `.\roamrunctl.exe worker run`. The app resumes on launch until you select **Stop Worker**. The terminal runs in the foreground until you press Ctrl+C. Finish active work first.
 
 <details>
-<summary>Optional standalone installer and troubleshooting</summary>
+<summary>Private installer, older releases and troubleshooting</summary>
 
-- For automatic startup at login without the Mac app, extract the whole ZIP. Open `Install RoamRun.cmd` on Windows x64 or `worker-mac.command` on Mac. This installs the Rust CLI and starts it for you. No Node.js is needed.
-- Expired PIN? Reopen the enrollment screen or rerun the code command. The phone pairing code is separate.
-- Run terminal commands from the folder containing the profile and executable, or adjust their paths.
+- If URL enrollment is unavailable, choose **+ → Set up a new computer → Download private installer**. Keep the ZIP private. Extract it on that computer.
+- For an existing app choose **Choose Profile…** and select `roamrun.json`. With the CLI use `roamrun worker code --profile ./roamrun.json` or `.\roamrunctl.exe worker code --profile .\roamrun.json`. Review the PIN as above. With this older CLI flow, start the worker with the run command after approval.
+- For automatic startup at login without the Mac app, use `Install RoamRun.cmd` on Windows x64 or `worker-mac.command` on Mac. Run only one worker per user account.
+- An expired PIN requires a fresh join. The phone pairing code is separate. Keep private keys local.
+- The Mac GUI requires macOS. Windows uses the native executable directly in PowerShell. No WSL or Node.js is needed.
 - Community builds lack publisher signing and notarization. Respect OS prompts and managed script policies.
 
 </details>

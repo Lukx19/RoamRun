@@ -8,13 +8,18 @@ impl Lab {
         let body = field(packet, "body")?;
         require(body.len() < 4096)?;
         let mut r: Value = serde_json::from_str(body).map_err(|_| DENY)?;
-        let name = field(&r, "name")?.to_owned();
-        require(
-            self.policy
-                .computers()
-                .any(|p| p.name == name && p.ip == ip)
-                && r["ip"] == ip.to_string(),
-        )?;
+        // A first signed code request may omit the alias. Only the transport
+        // source selects its configured slot. Ordinary polls require both.
+        let claimed = field(&r, "name")?;
+        let name = self
+            .policy
+            .computers()
+            .find(|p| p.ip == ip)
+            .ok_or(DENY)?
+            .name
+            .clone();
+        let discovering = claimed.is_empty() && field(&r, "invite")?.starts_with("code-v1:");
+        require(r["ip"] == ip.to_string() && (claimed == name || discovering))?;
         let nonce = field(&r, "nonce")?.to_owned();
         require(
             URL.decode(&nonce).is_ok_and(|v| v.len() == 24)
@@ -117,7 +122,7 @@ impl Lab {
         } else {
             json!({"ip":"0.0.0.0","lan":"0.0.0.0","name":"none"})
         };
-        let body=json!({"at":t,"state":state,"pin":pin,"nonce":nonce,"active":active,"launch":launch,"device":device}).to_string();
+        let body=json!({"at":t,"name":name,"state":state,"pin":pin,"nonce":nonce,"active":active,"launch":launch,"device":device}).to_string();
         let sig = self
             .store
             .signer

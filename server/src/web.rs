@@ -21,6 +21,7 @@ struct Gate {
     host: String,
     proxy: Option<IpAddr>,
     basic: bool,
+    worker_join: bool,
     expected: [u8; 32],
 }
 impl Gate {
@@ -54,10 +55,11 @@ impl Gate {
             host,
             proxy,
             basic: mode == "basic",
+            worker_join: false,
             expected: Sha256::digest(auth).into(),
         })
     }
-    fn check(&self, h: &HeaderMap, ip: IpAddr, post: bool) -> Result<(), u16> {
+    fn check_transport(&self, h: &HeaderMap, ip: IpAddr) -> Result<(), u16> {
         let single = |k: &'static str| {
             let mut all = h.get_all(k).iter();
             let v = all.next()?.to_str().ok()?;
@@ -80,6 +82,15 @@ impl Gate {
         {
             return Err(403);
         }
+        Ok(())
+    }
+    fn check(&self, h: &HeaderMap, ip: IpAddr, post: bool) -> Result<(), u16> {
+        self.check_transport(h, ip)?;
+        let single = |k: &'static str| {
+            let mut all = h.get_all(k).iter();
+            let v = all.next()?.to_str().ok()?;
+            all.next().is_none().then_some(v)
+        };
         let supplied: [u8; 32] = Sha256::digest(single("authorization").unwrap_or_default()).into();
         if !bool::from(self.expected.ct_eq(&supplied)) {
             return Err(401);
@@ -120,6 +131,35 @@ async fn rpc(local: Option<&State>, data: &[u8]) -> Res<Vec<u8>> {
 }
 async fn handle(req: Request<Incoming>, ip: IpAddr, gate: &Gate) -> Result<Reply, u16> {
     let post = req.method() == "POST";
+    // Only the fixed discovery document is accessible without dashboard
+    // credentials. No caller-supplied data is forwarded over the admin socket.
+    if gate.worker_join && req.method() == "GET" && req.uri() == "/.well-known/roamrun" {
+        gate.check_transport(req.headers(), ip)?;
+        if req
+            .headers()
+            .get("content-length")
+            .is_some_and(|n| n != "0")
+            || req.headers().contains_key("origin")
+        {
+            return Err(403);
+        }
+        let raw = rpc(gate.local.as_ref(), br#"{"action":"discovery"}"#)
+            .await
+            .map_err(|_| 503u16)?;
+        #[derive(serde::Deserialize, serde::Serialize)]
+        #[serde(deny_unknown_fields)]
+        struct Discovery {
+            server: Ipv4Addr,
+            key: String,
+        }
+        let d: Discovery = serde_json::from_slice(&raw).map_err(|_| 503u16)?;
+        verify_key(&d.key).map_err(|_| 503u16)?;
+        return Ok(reply(
+            200,
+            "application/json",
+            serde_json::to_vec(&d).map_err(|_| 503u16)?,
+        ));
+    }
     gate.check(req.headers(), ip, post)?;
     if req.uri().query().is_some() || req.uri().authority().is_some() {
         return Err(403);
@@ -264,6 +304,8 @@ pub async fn serve(local: Option<State>) -> Res<()> {
     )?;
     let origin = var("ORIGIN", if single { "http://127.0.0.1:38444" } else { "" });
     let mut gate = Gate::new(origin, proxy, &var("AUTH_MODE", "basic"), &secret)?;
+    gate.worker_join = var("WORKER_JOIN", "0") == "1";
+    require(!gate.worker_join || gate.origin.starts_with("https://"))?;
     let (address, acceptor) = if let Some(state) = local {
         let relay = state.lock().unwrap().policy.relay.ip;
         gate.local = Some(state);

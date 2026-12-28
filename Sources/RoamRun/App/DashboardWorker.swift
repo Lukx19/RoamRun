@@ -57,7 +57,7 @@ final class DashboardWorker: ObservableObject {
         }
     }
 
-    func start(profile: URL? = nil) {
+    func start(profile: URL? = nil, join: String? = nil) {
         guard child == nil else { return }
         var ends = [Int32](repeating: -1, count: 2)
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0 else {
@@ -78,6 +78,16 @@ final class DashboardWorker: ObservableObject {
         process.arguments = ["worker", "dashboard"] + (profile.map {
             ["--profile", $0.path]
         } ?? [])
+        if let join {
+            guard let url = URLComponents(string: join), url.scheme == "https", url.host != nil,
+                  url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+                  url.path.isEmpty || url.path == "/"
+            else {
+                status = "Enter only your trusted HTTPS dashboard address."
+                return
+            }
+            process.arguments = ["worker", "dashboard", "--join", join]
+        }
         process.standardInput = helper
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -90,7 +100,7 @@ final class DashboardWorker: ObservableObject {
         channel = parent
         child = process
         busy = true
-        enrolling = profile != nil
+        enrolling = profile != nil || join != nil
         status = enrolling ? "Requesting a PIN…" : "Running · Check the dashboard for connection status"
         if !enrolling {
             UserDefaults.standard.set(true, forKey: preference)
@@ -141,7 +151,7 @@ final class DashboardWorker: ObservableObject {
             status = "Stopped"
         } else {
             status = enrolling
-                ? "Check the profile, VPN and existing enrollment. Try again."
+                ? "Check the address, VPN and enrollment. If approved, select Start."
                 : "Worker stopped. Check enrollment and close any other running worker."
             UserDefaults.standard.set(false, forKey: preference)
         }
