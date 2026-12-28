@@ -106,23 +106,30 @@
 </div>
 </div>
 <div id="apple">
-<button id="test" class="wide secondary" disabled>Test direct connection</button>
+<button id="test" class="wide secondary" disabled>Test VPN connection</button>
+<button id="wifiTest" class="wide secondary" hidden disabled>Test Wi-Fi connection</button>
 <details id="setup">
-<summary>Pair an iPhone</summary>
+<summary id="setupTitle">Pair an iPhone</summary>
 <label>iPhone Wi-Fi address<input id="lan" inputmode="decimal" autocomplete="off">
 </label>
 <button id="save" class="small secondary">Update Wi-Fi address</button>
-<label>Nearby computer<select id="near">
+<label>Discovery computer<select id="near">
 <option value="auto">Automatic</option>
 </select>
 </label>
 <p class="help" id="nearHint">
 </p>
-<p class="help">Keep this tab visible on a second screen. On the iPhone, open Settings → Privacy &amp; Security → Developer Mode. Discovery over VPN is experimental.</p>
-<button id="pair" class="wide" disabled>Start iPhone pairing</button>
+<p class="help">Keep this tab visible on a second screen. On the iPhone, open Settings → Privacy &amp; Security → Developer Mode.</p>
+<p class="help" id="pairHint" aria-live="polite"></p>
+<button id="pair" class="wide" aria-describedby="pairHint nearHint" disabled>Start iPhone pairing</button>
 </details>
 </div>
 <div id="droid" hidden>
+<section id="tools" hidden>
+<p class="help">The worker will download Google Platform-Tools into its private folder. No administrator access needed.</p>
+<label><input id="terms" type="checkbox"> I accept the <a href="https://developer.android.com/tools/releases/platform-tools" target="_blank" rel="noopener noreferrer">Android SDK terms</a> for this computer.</label>
+<button id="install" class="wide" disabled>Download and use ADB</button>
+</section>
 
 <label>Connection<select id="route">
 <option value="wifi">Same Wi-Fi</option>

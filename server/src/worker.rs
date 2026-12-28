@@ -72,8 +72,10 @@ impl Lab {
                         launch = a.jobs.remove(&name);
                         if launch.is_some() {
                             if a.jobs.is_empty() {
-                                a.phase = if a.action == "pair" {
+                                a.phase = if matches!(a.action.as_str(), "pair" | "local-pair") {
                                     "discovering"
+                                } else if a.action == "install-adb" {
+                                    "installing"
                                 } else {
                                     "checking"
                                 }

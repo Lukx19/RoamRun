@@ -294,3 +294,104 @@ fn discovery_only_assigns_the_transport_slot_on_signed_enrollment() {
         "approved"
     );
 }
+
+fn pairing_job(action: &str, near: &str) -> Value {
+    json!({"action":action,"host":"desk","near":near,"id":ID,"claim":"c".repeat(64),"wrap":B64.encode([4;65])})
+}
+
+#[test]
+fn replacing_is_explicit_host_only_and_requires_a_capable_worker() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    enroll(&mut l);
+    let req = pairing_job("replace", "near");
+    assert_eq!(
+        l.owner(pairing_job("pair", "near"), T).unwrap_err(),
+        "already-saved"
+    );
+    assert!(l.owner(req.clone(), T).is_err());
+    l.live.get_mut("desk").unwrap()["canReplace"] = json!(true);
+    assert_eq!(l.owner(req.clone(), T).unwrap_err(), "no-nearby");
+    let mut near = l.live["desk"].clone();
+    near["near"] = json!(true);
+    l.live.insert("near".into(), near);
+    l.store.db.accounts.insert(
+        "near".into(),
+        B64.encode(SigningKey::from_bytes(&[2; 32]).verifying_key().as_bytes()),
+    );
+    for state in ["missing", "blocked", "locked", "unknown", "conflict"] {
+        l.live.get_mut("desk").unwrap()["saved"] = json!(state);
+        assert!(l.owner(req.clone(), T).is_err());
+    }
+    l.live.get_mut("desk").unwrap()["saved"] = json!("saved");
+    l.owner(req.clone(), T).unwrap();
+    let a = l.active().unwrap();
+    assert_eq!(a.jobs["desk"]["action"], "replace");
+    assert_eq!(a.jobs["near"]["action"], "pair");
+    assert_eq!(a.action, "pair");
+    l.finish("failed", T);
+    assert_eq!(l.owner(req, T).unwrap_err(), "duplicate");
+}
+
+#[test]
+fn same_wifi_has_one_worker_and_keeps_the_review_guard() {
+    for action in ["local-pair", "local-replace"] {
+        let dir = tempdir().unwrap();
+        let mut l = lab(dir.path());
+        enroll(&mut l);
+        let req = pairing_job(action, "desk");
+        let r = l.live.get_mut("desk").unwrap();
+        r["saved"] = json!(if action == "local-pair" {
+            "missing"
+        } else {
+            "saved"
+        });
+        r["canReplace"] = json!(true);
+        r["canLocal"] = json!(true);
+        assert!(l.owner(req.clone(), T).is_err());
+        l.live.get_mut("desk").unwrap()["near"] = json!(true);
+        assert!(l.owner(pairing_job(action, "auto"), T).is_err());
+        l.owner(req, T).unwrap();
+        let a = l.current.as_mut().unwrap();
+        assert_eq!(a.jobs.len(), 1);
+        assert!(a.near.is_none());
+        let job = a.jobs.remove("desk").unwrap();
+        assert_eq!(job["action"], action);
+        assert!(job["profile"].get("relay").is_none());
+        assert!(job["profile"].get("introducer").is_none());
+        for stage in ["ready", "contact", "failed"] {
+            l.update("desk", &json!({"id":ID,"stage":stage}), T);
+            assert_eq!(
+                l.current.as_ref().unwrap().phase,
+                if stage == "failed" { "review" } else { stage }
+            );
+        }
+        assert_eq!(
+            l.owner(json!({"action":"status"}), T).unwrap()["review"],
+            true
+        );
+    }
+}
+#[test]
+fn adb_setup_needs_consent_and_no_phone_or_url() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    enroll(&mut l);
+    let mut req = json!({"action":"install-adb","id":ID,"host":"desk","accepted":true});
+    assert!(l.owner(req.clone(), T).is_err());
+    let r = l.live.get_mut("desk").unwrap();
+    r["canInstall"] = json!(true);
+    r["adb"] = json!(false);
+    req["accepted"] = json!(false);
+    assert!(l.owner(req.clone(), T).is_err());
+    req["accepted"] = json!(true);
+    let mut bad = req.clone();
+    bad["url"] = json!("https://example.invalid");
+    assert!(l.owner(bad, T).is_err());
+    l.owner(req, T).unwrap();
+    let job = l.current.as_mut().unwrap().jobs.remove("desk").unwrap();
+    assert!(job.get("device").is_none());
+    l.live.get_mut("desk").unwrap()["adb"] = json!(true);
+    l.update("desk", &json!({"id":ID,"stage":"done"}), T);
+    assert_eq!(l.current.unwrap().phase, "installed");
+}
