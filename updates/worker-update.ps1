@@ -14,7 +14,7 @@ function Test-WorkerSignature([byte[]]$Data,[byte[]]$Signature) {
     } finally { $rsa.Dispose() }
 }
 function Update-Worker {
-    $origin = 'https://raw.githubusercontent.com/Lukx19/RoamRun/build/worker-channel/updates'
+    $origin = 'https://raw.githubusercontent.com/Lukx19/RoamRun/main/updates'
     $base = if ($Mode -eq 'Check') { [IO.Path]::GetTempPath() } else { $app }
     $dir = Join-Path $base ([Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dir | Out-Null

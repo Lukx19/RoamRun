@@ -1,7 +1,8 @@
 name: Verify login update packages
 on:
   push:
-    branches: [build/worker-channel]
+    branches: [main]
+    paths: ["updates/**", ".github/workflows/worker-updates.yml"]
 permissions:
   contents: read
 jobs:

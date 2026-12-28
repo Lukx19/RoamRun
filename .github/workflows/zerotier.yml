@@ -1,7 +1,8 @@
 name: ZeroTier CLI
 on:
   push:
-    branches: [feature/zerotier]
+    branches: [main]
+    paths: ["Rust/**", "scripts/worker-*", ".github/workflows/zerotier.yml", "Info.plist"]
     tags: ['zt-v*']
   workflow_dispatch:
 

@@ -1,0 +1,160 @@
+use crate::*;
+use ed25519_dalek::{
+    SigningKey,
+    pkcs8::{DecodePrivateKey, EncodePrivateKey},
+};
+use rand::rngs::OsRng;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::{self, File, OpenOptions},
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Peer {
+    pub name: String,
+    pub ip: Ipv4Addr,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Relay {
+    pub name: String,
+    pub ip: Ipv4Addr,
+    pub interface: String,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Phone {
+    pub name: String,
+    pub ip: Ipv4Addr,
+    pub lan: Ipv4Addr,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub host: Peer,
+    pub introducer: Peer,
+    #[serde(default)]
+    pub additional: Vec<Peer>,
+    pub relay: Relay,
+    pub device: Phone,
+}
+pub fn local(ip: Ipv4Addr) -> bool {
+    ip.is_private() && !matches!(ip.octets()[3], 0 | 255)
+}
+pub fn same_net(a: Ipv4Addr, b: Ipv4Addr) -> bool {
+    a.octets()[..3] == b.octets()[..3]
+}
+impl Policy {
+    pub fn computers(&self) -> impl Iterator<Item = &Peer> {
+        [&self.host, &self.introducer]
+            .into_iter()
+            .chain(self.additional.iter())
+    }
+    pub fn reserved(&self, ip: Ipv4Addr) -> bool {
+        ip == self.relay.ip || ip == self.device.ip || self.computers().any(|c| c.ip == ip)
+    }
+    fn validate(&self) -> Res<()> {
+        let mut names = HashSet::new();
+        let mut ips = HashSet::new();
+        for (name, ip) in self.computers().map(|p| (&p.name, p.ip)).chain([
+            (&self.device.name, self.device.ip),
+            (&self.relay.name, self.relay.ip),
+        ]) {
+            require(
+                local(ip)
+                    && ips.insert(ip)
+                    && names.insert(name)
+                    && !name.is_empty()
+                    && name.len() <= 48
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            )?;
+        }
+        require(
+            self.additional.len() <= 30
+                && local(self.device.lan)
+                && !same_net(self.device.lan, self.relay.ip),
+        )
+    }
+}
+// Keep the previous registry shape so upgrades and rollback need no data migration.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Registry {
+    key: String,
+    pub accounts: BTreeMap<String, String>,
+    pub lan: Ipv4Addr,
+    pub spent: Vec<String>,
+    pub android: BTreeMap<String, Value>,
+    pub pending: Option<Value>,
+}
+pub struct Store {
+    dir: PathBuf,
+    pub db: Registry,
+    pub signer: SigningKey,
+}
+impl Store {
+    pub fn load(dir: &Path, policy: &Policy) -> Res<Self> {
+        policy.validate()?;
+        let path = dir.join("registry.json");
+        let existing = path.try_exists().map_err(|_| "storage")?;
+        let db: Registry = if existing {
+            serde_json::from_slice(&fs::read(path).map_err(|_| "storage")?)
+                .map_err(|_| "registry")?
+        } else {
+            Registry {
+                key: SigningKey::generate(&mut OsRng)
+                    .to_pkcs8_pem(Default::default())
+                    .map_err(|_| "key")?
+                    .to_string(),
+                accounts: BTreeMap::new(),
+                lan: policy.device.lan,
+                spent: vec![],
+                android: BTreeMap::new(),
+                pending: None,
+            }
+        };
+        let signer = SigningKey::from_pkcs8_pem(&db.key).map_err(|_| "key")?;
+        require(local(db.lan) && !same_net(db.lan, policy.relay.ip))?;
+        for (name, key) in &db.accounts {
+            require(policy.computers().any(|p| p.name == *name) && verify_key(key).is_ok())?;
+        }
+        let store = Self {
+            dir: dir.into(),
+            db,
+            signer,
+        };
+        if !existing {
+            store.save(&store.db).map_err(|_| "storage")?
+        }
+        Ok(store)
+    }
+    fn save(&self, next: &Registry) -> std::io::Result<()> {
+        let tmp = self
+            .dir
+            .join(format!(".registry-{:032x}", rand::random::<u128>()));
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(&serde_json::to_vec(next)?)?;
+        f.sync_all()?;
+        fs::rename(tmp, self.dir.join("registry.json"))?;
+        File::open(&self.dir)?.sync_all()
+    }
+    pub fn change(&mut self, update: impl FnOnce(&mut Registry)) {
+        let mut next = self.db.clone();
+        update(&mut next);
+        // Stop dispatch on any durability failure. Restart reads the last atomic snapshot.
+        if self.save(&next).is_err() {
+            eprintln!("Registry write failed");
+            std::process::exit(1)
+        }
+        self.db = next;
+    }
+}

@@ -13,7 +13,7 @@ esac
 stage() (
  set -eu
  local check="$1"
- local channel='https://raw.githubusercontent.com/Lukx19/RoamRun/build/worker-channel/updates'
+ local channel='https://raw.githubusercontent.com/Lukx19/RoamRun/main/updates'
  work="$(mktemp -d "$app/verify.XXXXXX")"
  trap 'rm -rf "$work"' EXIT
  cd "$work"
