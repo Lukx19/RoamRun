@@ -274,7 +274,7 @@ impl Agent {
         });
         let body=json!({"name":c.name,"ip":c.ip,"public":B64.encode(self.signing.verifying_key().as_bytes()),
         "interface":iface,"platform":std::env::consts::OS,"arch":std::env::consts::ARCH,"revision":REV,
-        "nonce":nonce,"at":now(),"invite":invite,"near":near,"saved":saved,"canReplace":true,"canLocal":true,"canInstall":platform_tools::supported(),"wrap":public(&self.wrapping)?,
+        "nonce":nonce,"at":now(),"invite":invite,"near":near,"saved":saved,"canReplace":true,"canLocal":true,"canForward":true,"canInstall":platform_tools::supported(),"wrap":public(&self.wrapping)?,
         "adb":adb_path(false).is_some(),"event":event}).to_string();
         let sig = B64.encode(
             self.signing
@@ -309,15 +309,16 @@ static DISPLAY: OnceLock<(String, String)> = OnceLock::new();
 pub fn dashboard_pairing() -> bool {
     DISPLAY.get().is_some()
 }
-pub fn contact() {
-    if DISPLAY.get().is_some() {
-        println!("{}", json!({"stage":"contact"}))
+pub fn stage(name: &'static str) {
+    if dashboard_pairing() {
+        println!("{}", json!({"stage":name}))
     }
 }
+pub fn contact() {
+    stage("contact");
+}
 pub fn ready() {
-    if DISPLAY.get().is_some() {
-        println!("{}", json!({"stage":"ready"}))
-    }
+    stage("ready");
 }
 pub fn display(digits: &str) -> bool {
     let Some((id, peer)) = DISPLAY.get() else {
@@ -325,6 +326,8 @@ pub fn display(digits: &str) -> bool {
     };
     if let Ok(b) = seal(peer, id, digits) {
         println!("{}", json!({"stage":"sealed","box":b}))
+    } else {
+        stage("display-failed");
     }
     true
 }
@@ -512,7 +515,7 @@ fn one(dir: &Path) -> Result<()> {
         let _ = fs::remove_file(profile);
         return result;
     }
-    if !matches!(action, "pair" | "replace")
+    if !matches!(action, "pair" | "replace" | "forward" | "forward-replace")
         || job["profile"]["relay"]["ip"] != cfg.server.to_string()
         || job["profile"]["device"] != job["device"]
     {
@@ -525,7 +528,16 @@ fn one(dir: &Path) -> Result<()> {
     };
     let profile = dir.join(format!("{id}.json"));
     let mut network = zerotier::Options::session(profile.clone(), dir.join("worker.key"));
-    network.replace = action == "replace";
+    network.forward = matches!(action, "forward" | "forward-replace");
+    network.replace = matches!(action, "replace" | "forward-replace");
+    let own = if matches!(side, Side::Host) {
+        "host"
+    } else {
+        "introducer"
+    };
+    if job["profile"][own]["name"] != cfg.name || job["profile"][own]["ip"] != cfg.ip.to_string() {
+        return Err(INVALID);
+    }
     if network.replace
         && (!matches!(side, Side::Host) || job["profile"]["host"]["name"] != cfg.name)
     {
@@ -599,7 +611,21 @@ fn launch(dir: &Path, worker: &mut Agent, job: &Value) -> Result<Running> {
             if let Ok(value) = serde_json::from_str::<Value>(&line) {
                 if matches!(
                     value["stage"].as_str(),
-                    Some("sealed" | "ready" | "paired" | "contact")
+                    Some(
+                        "sealed"
+                            | "ready"
+                            | "paired"
+                            | "contact"
+                            | "before-pin-timeout"
+                            | "before-pin-closed"
+                            | "listener-failed"
+                            | "route-failed"
+                            | "bonjour-failed"
+                            | "display-failed"
+                            | "wrong-source"
+                            | "relay-failed"
+                            | "verifying"
+                    )
                 ) {
                     let _ = tx.send(value);
                 }
@@ -626,12 +652,20 @@ fn supervise(dir: &Path, mut agent: Agent, mut connected: impl FnMut() -> bool) 
                 event = json!({"id":run.id,"stage":"failed"});
                 running = None;
             } else if event.is_null() {
-                if let Ok(mut next) = run.events.try_recv() {
-                    next["id"] = json!(run.id);
-                    event = next;
-                } else if let Some(status) = run.child.try_wait().map_err(|_| STORAGE)? {
-                    event = json!({"id":run.id,"stage":if status.success(){"done"}else{"failed"}});
-                    running = None;
+                // Wait for the stdout reader to drain the last stage before
+                // reporting exit. A short-lived child may already have exited.
+                match run.events.try_recv() {
+                    Ok(mut next) => {
+                        next["id"] = json!(run.id);
+                        event = next;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        if let Some(status) = run.child.try_wait().map_err(|_| STORAGE)? {
+                            event = json!({"id":run.id,"stage":if status.success(){"done"}else{"failed"}});
+                            running = None;
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
                 }
             }
         }

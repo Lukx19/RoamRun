@@ -52,7 +52,7 @@ pub struct Saved {
 /// The looks' longer side, as on the Mac.
 const LONGER: u32 = 1280;
 /// Where the device's pairing port has been found: it isn't announced across a tailnet.
-const PORTS: std::ops::Range<u16> = 49152..49168;
+pub(crate) const PORTS: std::ops::Range<u16> = 49152..49168;
 
 /// The user's own, as far as the system has a word for that: on Unix a mode; on Windows a folder under the
 /// user's profile is the user's by what it inherits, and nothing is set here.

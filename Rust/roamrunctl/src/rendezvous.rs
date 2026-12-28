@@ -18,6 +18,7 @@ const AUTH: Duration = Duration::from_secs(6);
 const HOST: u8 = 1;
 const NEAR: u8 = 2;
 const APPLE: u8 = 3;
+const FORWARD: u8 = 5;
 const OK: u8 = 1;
 const READY: u8 = 2;
 
@@ -55,7 +56,7 @@ fn join(z: &Route, role: u8) -> Result<TcpStream, String> {
         if reply[0] != OK {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        if role != APPLE {
+        if role != APPLE && role != FORWARD {
             socket.set_read_timeout(Some(LIMIT))?;
             socket.read_exact(&mut reply)?;
             if reply[0] != READY {
@@ -73,6 +74,10 @@ fn join(z: &Route, role: u8) -> Result<TcpStream, String> {
 pub fn control(z: &Route, host: bool) -> Result<wire::Wire, String> {
     wire::Wire::over(join(z, if host { HOST } else { NEAR })?)
         .ok_or_else(|| "cannot open control stream".into())
+}
+
+pub fn forward(z: &Route) -> Result<TcpStream, String> {
+    join(z, FORWARD)
 }
 
 pub fn outbound(z: &Route) -> Result<TcpStream, String> {

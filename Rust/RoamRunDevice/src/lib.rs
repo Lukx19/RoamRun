@@ -1,6 +1,8 @@
 //! RoamRun's C ABI over idevice. rr_device_tap, _swipe, _pinch, _type, _paste and
 //! _button operate the device; rr_device_elements can scroll it.
 
+#[cfg(target_os = "macos")]
+pub mod bonjour;
 pub mod proxy;
 #[cfg(target_os = "macos")]
 pub mod hevc;
@@ -1866,6 +1868,7 @@ async fn keyframe(link: &mut Link) -> Result<Vec<u8>, String> {
 pub struct RRPairing {
     runtime: tokio::runtime::Runtime,
     listener: PairInput,
+    single_attempt: bool,
     info: PairableHostInfo,
     file: Mutex<RpPairingFile>,
     cancelled: AtomicBool,
@@ -1980,7 +1983,7 @@ fn prepare_pairing(name: &str, model: &str, host: &str, runtime: tokio::runtime:
     let txt = info.mdns_txt_records(file.identifier()).iter()
         .map(|(k, v)| format!("{}:{}", quoted(k), quoted(v))).collect::<Vec<_>>().join(",");
     let said = format!("{{\"port\":{port},\"identifier\":{},\"txt\":{{{txt}}}}}", quoted(file.identifier()));
-    Ok((RRPairing { runtime, listener, info, file: Mutex::new(file), cancelled: AtomicBool::new(false), only }, said))
+    Ok((RRPairing { runtime, listener, single_attempt: false, info, file: Mutex::new(file), cancelled: AtomicBool::new(false), only }, said))
 }
 
 /// # Safety
@@ -2191,7 +2194,7 @@ impl Arrivals {
             if self.waiting.len() >= WAITING { break }
             let Ok(accepted) = tokio::time::timeout(wait, pairing.listener.accept()).await else { break };
             if matches!(pairing.listener, PairInput::Reverse(_)) && accepted.is_err() {
-                return Err("the outbound pairing stream ended".into());
+                return Err(if pairing.single_attempt { safe::BEFORE_PIN_CLOSED } else { "the outbound pairing stream ended" }.into());
             }
             if let (Err(e), false) = (&accepted, self.said_failed) {
                 if e.kind() != std::io::ErrorKind::WouldBlock {
@@ -2298,6 +2301,7 @@ async fn hear(pairing: &RRPairing, arrivals: &mut Arrivals, show: &(impl Fn(&str
                 }
             }
         };
+        let timed_out = outcome.is_none();
         match outcome {
             Some(Ok(peer)) => {
                 // Without the device's key the pairing couldn't be used: connections check it.
@@ -2310,6 +2314,18 @@ async fn hear(pairing: &RRPairing, arrivals: &mut Arrivals, show: &(impl Fn(&str
             // Before it, it was no device that wanted to pair: the next one is waited for.
             Some(Err(e)) => ended(&before_code(&e)),
             None => ended("it asked for no code in time"),
+        }
+        // Only a failed exchange *before* the PIN callback reaches this
+        // point. Preserve a queued follow-up connection (e.g. after a probe)
+        // but do not spend the rest of a dashboard round waiting on a dead
+        // socket. Native app and interactive CLI keep their normal accept loop.
+        if pairing.single_attempt && arrivals.waiting.is_empty() {
+            if matches!(pairing.listener, PairInput::Listen(_)) {
+                arrivals.take(pairing, Duration::from_secs(1), false, note).await?;
+            }
+            if arrivals.waiting.is_empty() {
+                return Err(if timed_out { safe::BEFORE_PIN_TIMEOUT } else { safe::BEFORE_PIN_CLOSED }.into());
+            }
         }
     }
 }
@@ -2785,6 +2801,25 @@ mod tests {
     }
 
     fn local() -> Option<std::net::TcpListener> { Some(std::net::TcpListener::bind("127.0.0.1:0").unwrap()) }
+
+    #[test]
+    fn dashboard_disconnect_before_pin_is_terminal_for_both_transports() {
+        for reverse in [false, true] {
+            let listener = local().unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut pair = if reverse {
+                let upstream = std::net::TcpStream::connect(addr).unwrap();
+                drop(listener.accept().unwrap());
+                safe::Pairing::from_outbound("test", "Mac17,7", "test-host", upstream).unwrap().0
+            } else {
+                drop(std::net::TcpStream::connect(addr).unwrap());
+                safe::Pairing::listen_on("test", "Mac17,7", "test-host", listener, "127.0.0.1").unwrap().0
+            };
+            pair.single_attempt();
+            let result = pair.accept(|_| {}, |_| {});
+            assert!(result.contains(safe::BEFORE_PIN_CLOSED));
+        }
+    }
 
     /// A connection that ends before a code is shown says why in the log, and the next one is waited for.
     #[test]
