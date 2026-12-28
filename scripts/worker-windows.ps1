@@ -19,7 +19,12 @@ if (Test-Path -LiteralPath $exe) {
 }
 Copy-Item -LiteralPath $source -Destination $exe -Force
 if (!(Test-Path -LiteralPath (Join-Path $state 'server.json'))) {
-    & $exe worker enroll
+    $profileFile = Join-Path $PSScriptRoot 'roamrun.json'
+    if (Test-Path -LiteralPath $profileFile -PathType Leaf) {
+        & $exe worker code --profile $profileFile
+    } else {
+        & $exe worker enroll
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Enrollment was not completed.' }
 }
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut($startup)

@@ -25,6 +25,11 @@ use std::{
 pub enum Action {
     /// Paste the one-time invitation from the private dashboard
     Enroll,
+    /// Show a dashboard PIN and QR from a private installer profile
+    Code {
+        #[arg(long)]
+        profile: PathBuf,
+    },
     /// Run the enrolled worker in the foreground
     Run,
     /// Remove only the local dashboard registration
@@ -37,7 +42,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "invalid or expired dashboard message";
 const STORAGE: &str = "private worker storage unavailable";
 const NET: &str = "private coordinator unavailable";
-const BAD_ROUTE: &str = "check the enrolled ZeroTier route";
+const BAD_ROUTE: &str = "check the enrolled VPN route";
 const REV: &str = match option_env!("RR_REVISION") {
     Some(r) => r,
     None => "development",
@@ -76,6 +81,7 @@ struct Reply {
     device: Phone,
     active: String,
     launch: Option<Value>,
+    pin: Option<String>,
 }
 
 fn now() -> u64 {
@@ -112,8 +118,12 @@ fn home() -> Result<PathBuf> {
     }
     Ok(d)
 }
-fn local_to(other: Ipv4Addr) -> Option<(Ipv4Addr, String)> {
-    if !other.is_private() {
+fn route_to(other: Ipv4Addr, vpn: bool) -> Option<(Ipv4Addr, String)> {
+    if !(if vpn {
+        zerotier::vpn_ip(other)
+    } else {
+        other.is_private()
+    }) {
         return None;
     }
     let own = zerotier::routed(other)?;
@@ -126,6 +136,12 @@ fn local_to(other: Ipv4Addr) -> Option<(Ipv4Addr, String)> {
             continue;
         }
         if let if_addrs::IfAddr::V4(v) = i.addr {
+            if vpn {
+                if v.ip == own && zerotier::vpn_peer(own, other, v.netmask) {
+                    return Some((own, i.name));
+                }
+                continue;
+            }
             let part = u32::from(other) & !u32::from(v.netmask);
             if v.ip == own
                 && (1..=30).contains(&v.prefixlen)
@@ -230,7 +246,7 @@ fn unseal(k: agreement::EphemeralPrivateKey, id: &str, b: &Value) -> Result<[u8;
 impl Agent {
     fn poll(&mut self, invite: &str, event: &Value) -> Result<Reply> {
         let c = &self.cfg;
-        let (ip, iface) = local_to(c.server).ok_or(BAD_ROUTE)?;
+        let (ip, iface) = route_to(c.server, true).ok_or(BAD_ROUTE)?;
         if ip != c.ip {
             return Err(BAD_ROUTE);
         }
@@ -238,7 +254,7 @@ impl Agent {
         let near = self
             .phone
             .as_ref()
-            .and_then(|d| local_to(d.lan))
+            .and_then(|d| route_to(d.lan, false))
             .is_some_and(|(own, _)| own != ip);
         let saved = self.phone.as_ref().map_or("unknown", |d| {
             device::dashboard_record(&d.name, d.ip, false)
@@ -366,7 +382,7 @@ fn adb(cmd: &str, target: &str, pin: Option<&[u8]>) -> Result<String> {
 }
 fn android(job: &Value, mut code: Option<[u8; 6]>, cfg: &Config) -> Result<()> {
     let addr: Ipv4Addr = field(job, "address")?.parse().map_err(|_| INVALID)?;
-    let (source, _) = local_to(addr).ok_or(BAD_ROUTE)?;
+    let (source, _) = route_to(addr, job["overlay"].as_bool().ok_or(INVALID)?).ok_or(BAD_ROUTE)?;
     if addr == cfg.server || (source == cfg.ip) != job["overlay"].as_bool().ok_or(INVALID)? {
         return Err(BAD_ROUTE);
     }
@@ -409,7 +425,7 @@ fn one(dir: &Path) -> Result<()> {
     line.clear();
     let job = input["job"].take();
     let id = field(&job, "id")?;
-    if !valid_id(id) || local_to(cfg.server).is_none_or(|(addr, _)| addr != cfg.ip) {
+    if !valid_id(id) || route_to(cfg.server, true).is_none_or(|(addr, _)| addr != cfg.ip) {
         return Err(INVALID);
     }
     let action = field(&job, "action")?;
@@ -428,7 +444,7 @@ fn one(dir: &Path) -> Result<()> {
         return android(&job, pin, &cfg);
     }
     let phone: Phone = serde_json::from_value(job["device"].clone()).map_err(|_| INVALID)?;
-    if local_to(phone.ip).is_none_or(|(own, _)| own != cfg.ip) || phone.ip == cfg.server {
+    if route_to(phone.ip, true).is_none_or(|(own, _)| own != cfg.ip) || phone.ip == cfg.server {
         return Err(BAD_ROUTE);
     }
     if action == "test" {
@@ -581,12 +597,114 @@ fn supervise(dir: &Path, mut agent: Agent) -> Result<()> {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bootstrap {
+    config: Config,
+    origin: String,
+}
+
+fn enroll_code(dir: &Path, profile: &Path) -> Result<()> {
+    use std::io::IsTerminal;
+    if !io::stderr().is_terminal() {
+        return Err("open the installer in an interactive terminal");
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(profile)
+        .map_err(|_| INVALID)?
+        .take(2049)
+        .read_to_end(&mut bytes)
+        .map_err(|_| INVALID)?;
+    if bytes.len() > 2048 {
+        return Err(INVALID);
+    }
+    let Bootstrap { config, origin } = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    if !crate::enrollment::origin_ok(&origin)
+        || config.name.is_empty()
+        || config.name.len() > 48
+        || !config
+            .name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !zerotier::vpn_ip(config.ip)
+        || !zerotier::vpn_ip(config.server)
+        || VerifyingKey::from_bytes(&decode(&config.key)?)
+            .map_err(|_| INVALID)?
+            .is_weak()
+    {
+        return Err(INVALID);
+    }
+    let file = dir.join("server.json");
+    let key = dir.join("worker.key");
+    if file.exists() {
+        return Err("already enrolled; keep your existing registration");
+    }
+    let guard = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("running.lock"))
+        .map_err(|_| STORAGE)?;
+    guard.try_lock().map_err(|_| "another worker is running")?;
+    if !key.exists() {
+        zerotier::identity(&key).map_err(|_| STORAGE)?;
+    }
+    let mut agent = Agent {
+        cfg: config,
+        signing: zerotier::secret(&key).map_err(|_| STORAGE)?,
+        phone: None,
+        wrapping: ephemeral()?,
+    };
+    let request = format!("code-v1:{}", URL.encode(random::<24>()?));
+    let mut shown = None;
+    let limit = Instant::now() + Duration::from_secs(300);
+    while Instant::now() < limit {
+        let reply = match agent.poll(&request, &Value::Null) {
+            Err(NET) if shown.is_some() => {
+                thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+            result => result?,
+        };
+        match reply.state.as_str() {
+            "display" => {
+                let pin = reply.pin.ok_or(INVALID)?;
+                if let Some(first) = &shown {
+                    if &pin != first {
+                        return Err("enrollment expired; reopen the installer");
+                    }
+                } else {
+                    note!("Computer: {}", agent.cfg.name);
+                    note!(
+                        "Fingerprint: {}",
+                        URL.encode(&Sha256::digest(agent.signing.verifying_key().as_bytes())[..12])
+                    );
+                    if !crate::enrollment::show(&origin, &pin) {
+                        return Err(INVALID);
+                    }
+                    shown = Some(pin);
+                }
+            }
+            "approved" => {
+                device::own_whole(&file, &serde_json::to_vec(&agent.cfg).map_err(|_| STORAGE)?)
+                    .map_err(|_| STORAGE)?;
+                note!("Computer approved.");
+                return Ok(());
+            }
+            _ => return Err("enrollment refused; check the selected computer and its VPN address"),
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+    Err("code expired; reopen the installer for a fresh code")
+}
+
 fn operation(action: Action) -> Result<()> {
     let dir = home()?;
     let key = dir.join("worker.key");
     let file = dir.join("server.json");
     match action {
         Action::One => one(&dir),
+        Action::Code { profile } => enroll_code(&dir, &profile),
         Action::Leave => {
             if file.exists() {
                 fs::remove_file(&file).map_err(|_| STORAGE)?
@@ -607,8 +725,8 @@ fn operation(action: Action) -> Result<()> {
             }
             let inv: Invite = serde_json::from_slice(&URL.decode(raw.trim()).map_err(|_| INVALID)?)
                 .map_err(|_| INVALID)?;
-            if !inv.config.ip.is_private()
-                || !inv.config.server.is_private()
+            if !zerotier::vpn_ip(inv.config.ip)
+                || !zerotier::vpn_ip(inv.config.server)
                 || inv.until <= now()
                 || inv.until > now() + 660000
             {

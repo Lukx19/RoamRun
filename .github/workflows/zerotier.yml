@@ -1,7 +1,7 @@
 name: ZeroTier CLI
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/pin-enrollment']
     paths: ["Rust/**", "scripts/worker-*", ".github/workflows/zerotier.yml", "Info.plist"]
     tags: ['zt-v*']
   workflow_dispatch:
@@ -21,7 +21,7 @@ jobs:
       matrix:
         include:
           - {runner: windows-latest, target: x86_64-pc-windows-msvc, os: windows-x64}
-          - {runner: macos-26, target: aarch64-apple-darwin, os: macos-arm64}
+          - {runner: macos-15-intel, target: aarch64-apple-darwin, os: macos-arm64}
           - {runner: macos-15-intel, target: x86_64-apple-darwin, os: macos-x64}
           - {runner: ubuntu-latest, target: x86_64-unknown-linux-musl, os: linux-x64}
     runs-on: ${{ matrix.runner }}

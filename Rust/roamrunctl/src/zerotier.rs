@@ -1,4 +1,4 @@
-//! Explicit private IPv4 assignments on an existing ZeroTier network. The local
+//! Explicit IPv4 assignments on a private VPN. The local
 //! profile is the authority for addresses. The two computers additionally pin
 //! each other's dedicated introduction keys, independent of the Apple pairing.
 use crate::{tailscale::Peer, wire::Wire};
@@ -13,8 +13,8 @@ use std::time::Duration;
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Use a private ZeroTier IPv4 profile for device control instead of Tailscale
-    #[arg(long, value_name = "PROFILE")]
+    /// Use an explicit private VPN IPv4 profile (including ZeroTier and Tailscale)
+    #[arg(long, visible_alias = "vpn", value_name = "PROFILE")]
     zerotier: Option<PathBuf>,
     /// This computer's private introduction key (pair identity), for remote pairing only
     #[arg(long, requires = "zerotier", value_name = "FILE")]
@@ -142,12 +142,12 @@ impl Options {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
             .and_then(|file| file.take(8193).read_to_end(&mut bytes))
-            .map_err(|_| "cannot read ZeroTier profile")?;
+            .map_err(|_| "cannot read VPN profile")?;
         if bytes.len() > 8192 {
-            return Err("ZeroTier profile too large".into());
+            return Err("VPN profile too large".into());
         }
-        let profile = serde_json::from_slice(&bytes)
-            .map_err(|_| "invalid ZeroTier profile JSON or fields")?;
+        let profile =
+            serde_json::from_slice(&bytes).map_err(|_| "invalid VPN profile JSON or fields")?;
         let route = Route::new(
             profile,
             role,
@@ -172,18 +172,18 @@ impl Route {
         let mut ips = vec![p.host.ip, p.device.ip, p.device.lan];
         let mut names = vec![&p.host.name, &p.device.name];
         if p.host.interface.trim().is_empty() {
-            return Err("specify the ZeroTier interface".into());
+            return Err("specify the VPN interface".into());
         }
         if let Some(relay) = &p.relay {
             if role == Role::Local || relay.interface.trim().is_empty() || relay.public.is_some() {
                 return Err(
-                    "a relay needs a dedicated ZeroTier interface and no private identity".into(),
+                    "a relay needs a dedicated VPN interface and no private identity".into(),
                 );
             }
             ips.push(relay.ip);
             names.push(&relay.name);
         } else if role == Role::Relay {
-            return Err("pair rendezvous needs a relay in the ZeroTier profile".into());
+            return Err("pair rendezvous needs a relay in the VPN profile".into());
         }
         if role == Role::Local {
             if route.signing.is_some() || p.introducer.is_some() {
@@ -211,7 +211,7 @@ impl Route {
             }
         }
         for (i, ip) in ips.iter().enumerate() {
-            if !ip.is_private() || ips[..i].contains(ip) {
+            if !vpn_ip(*ip) || !p.device.lan.is_private() || ips[..i].contains(ip) {
                 return Err("use distinct private IPv4 addresses".into());
             }
         }
@@ -272,14 +272,14 @@ impl Route {
     pub fn peer(&self, name: &str) -> Result<Peer, String> {
         let other = self.other()?;
         if other.name != name {
-            return Err("computer alias does not match the ZeroTier profile".into());
+            return Err("computer alias does not match the VPN profile".into());
         }
         Ok(other.peer())
     }
     pub fn device(&self, name: &str) -> Result<Peer, String> {
         let d = &self.profile.device;
         if name != d.name {
-            return Err("device alias does not match the ZeroTier profile".into());
+            return Err("device alias does not match the VPN profile".into());
         }
         Ok(Peer {
             id: String::new(),
@@ -294,16 +294,16 @@ impl Route {
             return Err("unset the device proxy for direct ZeroTier pairing".into());
         }
         let own = self.own();
-        let interfaces = if_addrs::get_if_addrs().map_err(|_| "cannot check ZeroTier interface")?;
+        let interfaces = if_addrs::get_if_addrs().map_err(|_| "cannot check VPN interface")?;
         let iface = interfaces
             .iter()
             .find(|i| i.name == own.interface && i.is_oper_up() && i.ip() == IpAddr::V4(own.ip))
-            .ok_or("configured ZeroTier interface or IPv4 is not up on this computer")?;
+            .ok_or("configured VPN interface or IPv4 is not up on this computer")?;
         let if_addrs::IfAddr::V4(v4) = &iface.addr else {
             return Err("expected IPv4".into());
         };
         let d = &self.profile.device;
-        if !matches!(v4.prefixlen, 1..=30)
+        if !matches!(v4.prefixlen, 1..=32)
             || crate::same_net(own.ip, d.lan, v4.netmask)
             || (matches!(self.role, Role::Local | Role::Introducer)
                 && interfaces.iter().any(|i| i.ip() == IpAddr::V4(d.lan)))
@@ -316,11 +316,11 @@ impl Route {
             .chain(self.profile.introducer.iter())
             .chain(self.profile.relay.iter());
         for ip in std::iter::once(d.ip).chain(computers.map(|p| p.ip).filter(|ip| *ip != own.ip)) {
-            if !usable_peer(own.ip, ip, v4.netmask)
+            if !vpn_peer(own.ip, ip, v4.netmask)
                 || interfaces.iter().any(|i| i.ip() == IpAddr::V4(ip))
                 || routed(ip) != Some(own.ip)
             {
-                return Err("peer is not routed through the configured ZeroTier IPv4".into());
+                return Err("peer is not routed through the configured VPN IPv4".into());
             }
         }
         if matches!(self.role, Role::Local | Role::Introducer) {
@@ -390,6 +390,22 @@ fn usable_peer(own: Ipv4Addr, ip: Ipv4Addr, mask: Ipv4Addr) -> bool {
     crate::same_net(own, ip, mask) && host != 0 && host != !u32::from(mask) && own != ip
 }
 
+pub(crate) fn vpn_ip(ip: Ipv4Addr) -> bool {
+    ip.is_private() || matches!(ip.octets(), [100, 64..=127, _, _])
+}
+
+// VPN adapters can use host routes /32 or route several subnets. Callers must
+// also verify the OS-selected source and ensure the target is not local.
+pub(crate) fn vpn_peer(own: Ipv4Addr, other: Ipv4Addr, mask: Ipv4Addr) -> bool {
+    vpn_ip(own)
+        && vpn_ip(other)
+        && own != other
+        && !mask.is_unspecified()
+        && (u32::from(mask).count_ones() >= 31
+            || !crate::same_net(own, other, mask)
+            || usable_peer(own, other, mask))
+}
+
 pub(crate) fn routed(ip: Ipv4Addr) -> Option<Ipv4Addr> {
     // UDP connect selects a route without sending a packet.
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
@@ -441,6 +457,17 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::sync::{atomic::AtomicBool, mpsc, Arc};
     use std::thread;
+
+    #[test]
+    fn vpn_host_routes_still_require_private_nonlocal_peers() {
+        let own = Ipv4Addr::new(100, 72, 0, 10);
+        for ip in ["100.64.0.2", "100.127.255.7", "10.44.0.3"] {
+            assert!(vpn_peer(own, ip.parse().unwrap(), Ipv4Addr::BROADCAST));
+        }
+        for ip in ["100.63.255.255", "100.128.0.0", "127.0.0.1", "100.72.0.10"] {
+            assert!(!vpn_peer(own, ip.parse().unwrap(), Ipv4Addr::BROADCAST));
+        }
+    }
 
     #[test]
     fn only_distinct_unicast_assignments_on_the_local_subnet() {
