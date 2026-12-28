@@ -210,13 +210,39 @@ use tokio_rustls::{
     },
 };
 
+// A configured but empty or unreadable source must never fall back to another.
+fn setting(name: &str, fallback: Option<&str>) -> Res<String> {
+    let raw = env::var_os(name);
+    let path = env::var_os(format!("{name}_FILE"));
+    let legacy = if name == "DASHBOARD_SECRET" {
+        env::var_os("AUTH_FILE")
+    } else {
+        None
+    };
+    if path.is_some() && legacy.is_some() {
+        return Err("multiple file sources");
+    }
+    let value = match (raw, path.or(legacy)) {
+        (Some(_), Some(_)) => return Err("choose a value or its _FILE setting"),
+        (Some(s), None) => s.into_string().map_err(|_| "invalid value")?,
+        (None, path) => {
+            let file = path
+                .or_else(|| fallback.map(Into::into))
+                .ok_or("missing value or _FILE setting")?;
+            fs::read_to_string(file).map_err(|_| "cannot read configured file")?
+        }
+    };
+    require(!value.trim().is_empty())?;
+    Ok(value)
+}
+
 fn tls() -> Res<TlsAcceptor> {
-    let certs = CertificateDer::pem_file_iter(var("TLS_CERT", "dashboard.crt"))
-        .map_err(|_| "missing dashboard.crt")?
+    let chain = setting("TLS_CERT", None)?;
+    let certs = CertificateDer::pem_slice_iter(chain.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "certificate chain")?;
-    let key = PrivateKeyDer::from_pem_file(var("TLS_KEY", "dashboard.key"))
-        .map_err(|_| "missing or invalid dashboard.key")?;
+    let key = PrivateKeyDer::from_pem_slice(setting("TLS_KEY", None)?.as_bytes())
+        .map_err(|_| "invalid TLS key")?;
     let cfg = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)
@@ -232,15 +258,10 @@ pub async fn serve(local: Option<State>) -> Res<()> {
         .transpose()
         .map_err(|_| "proxy")?;
     let single = local.is_some();
-    let secret = fs::read_to_string(var(
-        "AUTH_FILE",
-        if single {
-            "dashboard.secret"
-        } else {
-            "/run/secrets/dashboard"
-        },
-    ))
-    .map_err(|_| "missing dashboard secret")?;
+    let secret = setting(
+        "DASHBOARD_SECRET",
+        (!single).then_some("/run/secrets/dashboard"),
+    )?;
     let origin = var("ORIGIN", if single { "http://127.0.0.1:38444" } else { "" });
     let mut gate = Gate::new(origin, proxy, &var("AUTH_MODE", "basic"), &secret)?;
     let (address, acceptor) = if let Some(state) = local {

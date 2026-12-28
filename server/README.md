@@ -15,18 +15,37 @@ Run **one executable** on a private host reachable from your computers and phone
 umask 077
 test -e dashboard.secret || openssl rand -hex 32 > dashboard.secret
 chmod 600 dashboard.secret
+export DASHBOARD_SECRET_FILE="$PWD/dashboard.secret"
 ./roamrun-server
 ~~~
 
 5. On the server, open **http://127.0.0.1:38444** and sign in as **admin**. On a headless server, use an existing SSH connection with `ssh -N -L 127.0.0.1:38444:127.0.0.1:38444 user@server` and open that same URL on your computer. Use manual PIN entry with this local URL. For QR on another device use [direct HTTPS](#remote-browser).
 6. Follow the [worker guide](../docs/worker.md). Leave the process running. For automatic startup, use your service manager with the same working directory and user. Keep `state/` private and persistent.
 
+## Secrets
+
+Choose **one source per setting**. Use an environment variable supplied by your secret manager, or set its `_FILE` counterpart to the path of a file the server user can read. The server rejects conflicting, empty and unreadable values. Restart after rotation. Never put actual secrets in commands, source control or logs.
+
+| Purpose | Direct environment value | Path to a file |
+| --- | --- | --- |
+| Admin password or proxy bearer token | `DASHBOARD_SECRET` | `DASHBOARD_SECRET_FILE` |
+| HTTPS certificate chain (PEM) | `TLS_CERT` | `TLS_CERT_FILE` |
+| HTTPS private key (PEM) | `TLS_KEY` | `TLS_KEY_FILE` |
+
+For file-based deployments protect files with mode `0600`. `AUTH_FILE` remains a legacy alias for `DASHBOARD_SECRET_FILE`. The coordinator generates its own signing identity in its private state directory. Preserve that directory across upgrades.
+
 ## Remote browser
 
 For direct access from a phone or another computer, use the built-in TLS listener. The browser needs a secure context for encrypted phone codes. No proxy or SSO is required.
 
 - Place a certificate chain trusted by your browsers in `dashboard.crt` and the matching private PEM key in `dashboard.key`. Limit key access to the server user.
-- Point the certificate hostname at `relay.ip`. Allow only dashboard operators to reach TCP **38444** there. Start the server with the exact browser origin, without a trailing slash. For example, run `ORIGIN=https://devices.example.internal:38444 ./roamrun-server`.
+- Point the certificate hostname at `relay.ip`. Allow only dashboard operators to reach TCP **38444** there. Start with the exact browser origin and no trailing slash. Keep the password variable from the quick start.
+
+~~~sh
+export TLS_CERT_FILE="$PWD/dashboard.crt"
+export TLS_KEY_FILE="$PWD/dashboard.key"
+ORIGIN=https://devices.example.internal:38444 ./roamrun-server
+~~~
 - Open that URL and use the same password. The dashboard binds to the configured private IPv4. Without an HTTPS origin it stays on loopback. Keep the worker network encrypted even when the dashboard uses HTTPS.
 
 ## Worker installers
@@ -51,6 +70,7 @@ Use this if you prefer containers. Stop any standalone instance first. Compose r
 
 - In `server/`, create the policy and password as above. Make the password and optional `workers/` directory readable by UID 1000. The worker files mount read-only.
 - Set `VPN_IP` in `.env` to `relay.ip` (legacy `ZEROTIER_IP` also works). The dashboard defaults to loopback. For a private HTTPS proxy set `ORIGIN` to the external origin. The split web role expects the proxy to terminate TLS.
+- By default Compose mounts the file at `DASHBOARD_SECRET_FILE` (defaults to `./dashboard.secret`) into just the dashboard. For a secret manager that exports `DASHBOARD_SECRET`, unset the file variable and use `docker compose -f compose.yaml -f compose.env.yaml` in place of `docker compose` below (Compose v2.24.4+). This mounts the environment value as a secret file.
 - Run the commands below. The example uses its own state volume. Preserve an existing registry if migrating from standalone.
 
 ~~~sh
@@ -66,7 +86,7 @@ The current operator has full control of all enrolled computers’ pairing actio
 
 In Basic mode preserve the original Host and Authorization, including the browser’s 401 challenge response. Restrict ingress to your private network. Keep the backend connection private, use TLS for any untrusted hop, rate-limit requests and disable request body and credential logging. You can set `TRUSTED_PROXY` to the exact source IP observed on the backend to require that peer and `X-Forwarded-Proto: https`.
 
-For proxy authentication configure a **separate random bearer token**, at least 32 characters, in the dashboard secret file and the proxy’s private secret store. Set `AUTH_MODE=bearer`, `ORIGIN=https://devices.example.internal` and `TRUSTED_PROXY` to the immediate proxy’s fixed socket IP. Use a dedicated private Docker network with only the trusted proxy and dashboard for this mode, remove the dashboard host port and connect the proxy directly. Docker NAT may make different host processes appear to share one address.
+For proxy authentication configure a **separate random bearer token**, at least 32 characters, through the [dashboard secret setting](#secrets) and the proxy’s private secret store. Set `AUTH_MODE=bearer`, `ORIGIN=https://devices.example.internal` and `TRUSTED_PROXY` to the immediate proxy’s fixed socket IP. Use a dedicated private Docker network with only the trusted proxy and dashboard for this mode, remove the dashboard host port and connect the proxy directly. Docker NAT may make different host processes appear to share one address.
 
 - Authenticate and authorize the operator first, for example with VoidAuth through [ForwardAuth](https://doc.traefik.io/traefik/middlewares/http/forwardauth/). Restrict the app to the intended account or group. Apply this to all paths.
 - Strip caller-supplied Authorization and identity headers. After successful authorization remove session cookies and inject `Authorization: Bearer <secret>` into only the protected backend request. Keep the token out of public configuration, labels, responses, URLs, frontend code and logs.

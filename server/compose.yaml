@@ -32,6 +32,7 @@ services:
     networks: [web]
     environment:
       ORIGIN: "${ORIGIN:-http://127.0.0.1:38444}"
+      DASHBOARD_SECRET_FILE: /run/secrets/dashboard
       AUTH_MODE: "${AUTH_MODE:-basic}"
       TRUSTED_PROXY: "${TRUSTED_PROXY:-}"
     secrets: [dashboard]
@@ -45,7 +46,7 @@ networks:
   web: {}
 secrets:
   dashboard:
-    file: ./dashboard.secret
+    file: "${DASHBOARD_SECRET_FILE:-./dashboard.secret}"
 volumes:
   state: {}
   control: {}
