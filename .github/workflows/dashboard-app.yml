@@ -8,18 +8,14 @@ permissions:
 jobs:
   mac:
     if: github.repository == 'Lukx19/RoamRun'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
-      - name: Select the macOS 26 SDK on Apple silicon
-        run: |
-          test "$(uname -m)" = arm64
-          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)
-          test -d "$xcode/Contents/Developer"
-          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Check the release architecture
+        run: test "$(uname -m)" = arm64
       - name: Check formatting with the pinned SwiftFormat
         run: |
           make format

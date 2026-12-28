@@ -13,7 +13,9 @@ struct WorkerOffer: Decodable {
 
     static func decode(_ data: Data) -> Self? {
         guard data.count <= 1024, let offer = try? JSONDecoder().decode(Self.self, from: data),
-              offer.pin.utf8.count == 6, offer.pin.utf8.allSatisfy({ (48 ... 57).contains($0) }),
+              offer.pin.utf8.count == 6, offer.pin.utf8.allSatisfy({
+                  (48 ... 57).contains($0)
+              }),
               !offer.name.isEmpty, offer.fingerprint.utf8.count == 16,
               let url = URLComponents(string: offer.origin), url.host != nil,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, url.path.isEmpty,
@@ -66,13 +68,16 @@ final class DashboardWorker: ObservableObject {
         let helper = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
         defer { try? helper.close() }
         guard fcntl(ends[0], F_SETFD, FD_CLOEXEC) != -1,
-              fcntl(ends[1], F_SETFD, FD_CLOEXEC) != -1 else {
+              fcntl(ends[1], F_SETFD, FD_CLOEXEC) != -1
+        else {
             status = "Could not protect the worker channel."
             return
         }
         let process = Process()
         process.executableURL = Self.executable
-        process.arguments = ["worker", "dashboard"] + (profile.map { ["--profile", $0.path] } ?? [])
+        process.arguments = ["worker", "dashboard"] + (profile.map {
+            ["--profile", $0.path]
+        } ?? [])
         process.standardInput = helper
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -90,7 +95,9 @@ final class DashboardWorker: ObservableObject {
         if !enrolling {
             UserDefaults.standard.set(true, forKey: preference)
         }
-        Task { await monitor(process) }
+        Task {
+            await monitor(process)
+        }
     }
 
     /// The child checks the socket before accepting work. Closing it also

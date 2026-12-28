@@ -9,7 +9,8 @@ struct DashboardWorkerView: View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Dashboard Worker", systemImage: "desktopcomputer")
                 .font(.title2)
-            Text(worker.status).foregroundStyle(.secondary)
+            Text(worker.status)
+                .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let offer = worker.offer {
                 GroupBox(offer.name) {
@@ -48,13 +49,20 @@ struct DashboardWorkerView: View {
                     }
                     .disabled(worker.stopping)
                     .confirmationDialog("Stopping disconnects this Mac from the dashboard. Finish active work first.",
-                                        isPresented: $confirmStop) {
-                        Button("Stop Worker", role: .destructive) { worker.stop() }
+                                        isPresented: $confirmStop)
+                    {
+                        Button("Stop Worker", role: .destructive) {
+                            worker.stop()
+                        }
                     }
                 } else {
-                    Button("Choose Profile…") { worker.chooseProfile() }
+                    Button("Choose Profile…") {
+                        worker.chooseProfile()
+                    }
                     Spacer()
-                    Button("Start") { worker.start() }
+                    Button("Start") {
+                        worker.start()
+                    }
                 }
             }
             Text("The worker runs while RoamRun is open and resumes on launch until stopped.")
@@ -65,7 +73,9 @@ struct DashboardWorkerView: View {
         .padding(20)
         .frame(width: 400)
         .onDisappear {
-            if worker.enrolling { worker.stop() }
+            if worker.enrolling {
+                worker.stop()
+            }
         }
     }
 

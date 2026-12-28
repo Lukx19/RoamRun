@@ -5,16 +5,17 @@ cd "$(dirname "$0")"
 app="$HOME/Library/Application Support/RoamRun Worker"
 plist="$HOME/Library/LaunchAgents/eu.roamrun.worker.plist"
 domain="gui/$(id -u)"
+registration="$HOME/.config/roamrunctl/worker/server.json"
+if [[ ! -f "$registration" && ! -f ./roamrun.json ]]; then
+    echo "Download and extract your computer's private ZIP from the dashboard. Keep roamrun.json beside this launcher." >&2
+    exit 1
+fi
 mkdir -p "$app" "$HOME/Library/LaunchAgents"
 if [[ -f "$plist" ]]; then launchctl bootout "$domain/eu.roamrun.worker" 2>/dev/null || true; fi
 install -m 700 ./roamrunctl "$app/new"
 mv -f "$app/new" "$app/roamrunctl"
-if [[ ! -f "$HOME/.config/roamrunctl/worker/server.json" ]]; then
-    if [[ -f ./roamrun.json ]]; then
-        "$app/roamrunctl" worker code --profile ./roamrun.json
-    else
-        "$app/roamrunctl" worker enroll
-    fi
+if [[ ! -f "$registration" ]]; then
+    "$app/roamrunctl" worker code --profile ./roamrun.json
 fi
 temp="$(mktemp "$plist.XXXXXX")"
 plutil -create xml1 "$temp"
