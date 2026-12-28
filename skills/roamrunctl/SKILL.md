@@ -1,9 +1,19 @@
 ---
 name: roamrunctl
-description: Use an iPhone or iPad from a Windows or Linux machine (or a Mac without RoamRun) over Tailscale with roamrunctl and no Xcode — look at its screen, install and launch an app, and, as MCP tools, tap, swipe and type — and introduce a far Mac (one with Xcode and RoamRun) to a device from the machine that sits beside it, so that Mac's Xcode can use the device or RoamRun there can operate it. Use when the user works on Windows or Linux with a device, when they mention roamrunctl, or when `roamrun pair xcode --with <machine>` or `roamrun pair control --with <machine>` on a far Mac names this machine.
+description: Use an iPhone or iPad from a Windows or Linux machine (or a Mac without RoamRun) over Tailscale or a configured ZeroTier profile with roamrunctl and no Xcode — look at its screen, install and launch an app, and, as MCP tools, tap, swipe and type — and introduce a far Mac (one with Xcode and RoamRun) to a device from the machine that sits beside it, so that Mac's Xcode can use the device or RoamRun there can operate it. Use when the user works on Windows or Linux with a device, when they mention roamrunctl, or when `roamrun pair xcode --with <machine>` or `roamrun pair control --with <machine>` on a far Mac names this machine.
 ---
 
 # roamrunctl
+
+For the discovery-only mode with no incoming TCP on the computers, use the [ZeroTier quick start](../../docs/zerotier.md). Run `pair start host` and `pair start near` only for a new pairing. Existing devices connect directly.
+
+For ZeroTier device control with the patched CLI, use
+[the local-key guide](../../Rust/roamrunctl/README.md#direct-device-control-over-zerotier).
+Check for `pair check --help` first. Use `pair check --role host` or
+`--role introducer` with `--zerotier <profile> --identity <private-file>`.
+For `--role local`, omit the identity. Leave live pairing to the owner's
+terminals. Never read a private key or capture a pairing code. The Tailscale
+instructions below apply to the default mode.
 
 `roamrunctl` does two things. On the Wi‑Fi the device is on, it stands in for a far
 Mac while the device pairs with it (sections 1 to 4). And it can hold a pairing of

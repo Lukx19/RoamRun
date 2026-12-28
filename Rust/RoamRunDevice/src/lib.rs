@@ -1865,12 +1865,44 @@ async fn keyframe(link: &mut Link) -> Result<Vec<u8>, String> {
 /// picks it in Settings and enters the code there.
 pub struct RRPairing {
     runtime: tokio::runtime::Runtime,
-    listener: TcpListener,
+    listener: PairInput,
     info: PairableHostInfo,
     file: Mutex<RpPairingFile>,
     cancelled: AtomicBool,
     /// The one address connections are taken from; any, when none is given.
     only: Option<std::net::IpAddr>,
+}
+
+// A reverse introduction supplies an already connected, outbound socket.
+// Wait for the first byte before starting the existing before-code timeout.
+enum PairInput {
+    Listen(TcpListener),
+    Reverse(tokio::sync::Mutex<Option<tokio::net::TcpStream>>),
+}
+
+impl PairInput {
+    async fn accept(&self) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
+        match self {
+            Self::Listen(listener) => listener.accept().await,
+            Self::Reverse(slot) => {
+                let mut held = slot.lock().await;
+                let Some(stream) = held.as_ref() else { return std::future::pending().await };
+                let addr = stream.peer_addr()?;
+                if stream.peek(&mut [0u8; 1]).await? == 0 {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                Ok((held.take().expect("held above"), addr))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn local_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+        match self {
+            Self::Listen(listener) => listener.local_addr(),
+            Self::Reverse(_) => Err(std::io::ErrorKind::NotConnected.into()),
+        }
+    }
 }
 
 /// A device that connects gets this long to ask for a code; one that stays silent is dropped
@@ -1936,6 +1968,10 @@ pub(crate) fn listening(name: &str, model: &str, host: &str, given: Option<std::
         None => runtime.block_on(TcpListener::bind("[::]:0")).map_err(|e| format!("can't listen: {e}"))?,
     };
     let port = listener.local_addr().map_err(|e| format!("no port: {e}"))?.port();
+    prepare_pairing(name, model, host, runtime, PairInput::Listen(listener), only, port)
+}
+
+fn prepare_pairing(name: &str, model: &str, host: &str, runtime: tokio::runtime::Runtime, listener: PairInput, only: Option<std::net::IpAddr>, port: u16) -> Result<(RRPairing, String), String> {
     // One identity per `host`, whatever it is named: pairing again replaces the
     // device's record of it, and another Mac of the same name doesn't.
     let file = RpPairingFile::generate(&format!("{LABEL} {host}"));
@@ -2154,6 +2190,9 @@ impl Arrivals {
         for _ in 0..4 * WAITING {
             if self.waiting.len() >= WAITING { break }
             let Ok(accepted) = tokio::time::timeout(wait, pairing.listener.accept()).await else { break };
+            if matches!(pairing.listener, PairInput::Reverse(_)) && accepted.is_err() {
+                return Err("the outbound pairing stream ended".into());
+            }
             if let (Err(e), false) = (&accepted, self.said_failed) {
                 if e.kind() != std::io::ErrorKind::WouldBlock {
                     self.said_failed = true;
@@ -2196,7 +2235,10 @@ impl Arrivals {
 
 async fn accept_pairing(pairing: &RRPairing, show: &(impl Fn(&str) + Sync), note: &(impl Fn(&str) + Sync)) -> Result<(idevice::remote_pairing::PeerDevice, String), NotPaired> {
     let mut arrivals = Arrivals::default();
-    note(&takes(&pairing.listener));
+    match &pairing.listener {
+        PairInput::Listen(listener) => note(&takes(listener)),
+        PairInput::Reverse(_) => note("waiting on the outbound pairing stream"),
+    }
     let result = hear(pairing, &mut arrivals, show, note).await;
     // What has come by now came, also when nobody hears it any more.
     if result.is_err() { let _ = arrivals.take(pairing, Duration::ZERO, true, note).await; }
@@ -2746,6 +2788,29 @@ mod tests {
 
     /// A connection that ends before a code is shown says why in the log, and the next one is waited for.
     #[test]
+    fn outbound_pairing_uses_the_same_code_callback_after_discovery() {
+        use std::io::Write;
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let outbound = std::net::TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let (mut endpoint, _) = server.accept().unwrap();
+        let (pair, advert) = safe::Pairing::from_outbound("test", "Mac17,7", "test-host", outbound).unwrap();
+        assert!(advert.contains(&format!("\"port\":{},", server.local_addr().unwrap().port())));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| pair.accept(|digits| {
+                let _ = tx.send(digits.len());
+            }, |_| {}));
+            // No Apple deadline while the user is still browsing Settings.
+            std::thread::sleep(BEFORE_CODE + TICK);
+            endpoint.write_all(&pairing_lines(false)).unwrap();
+            let callback = rx.recv_timeout(Duration::from_secs(8));
+            pair.cancel();
+            worker.join().unwrap();
+            assert_eq!(callback.unwrap(), 6);
+        });
+    }
+
+    #[test]
     fn a_connection_that_ends_before_the_code_is_noted_and_the_wait_goes_on() {
         let lines = noted(local(), |port| {
             knock(("127.0.0.1", port), &pairing_lines(true));
@@ -2895,15 +2960,31 @@ mod tests {
     #[test]
     fn the_listener_takes_ipv4_and_ipv6_and_says_so() {
         if std::env::var_os("CI").is_none() { return }
+        // WinSock defaults to IPv6-only. The Windows CLI takes a caller-provided
+        // socket, so supply a dual-stack socket to exercise both families here.
+        // Leave the app's production listener and its system defaults alone.
+        fn dual_stack() -> Option<std::net::TcpListener> {
+            #[cfg(windows)]
+            {
+                use socket2::{Domain, Socket, Type};
+                let listener = Socket::new(Domain::IPV6, Type::STREAM, None).unwrap();
+                listener.set_only_v6(false).unwrap();
+                listener.bind(&std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)).into()).unwrap();
+                listener.listen(128).unwrap();
+                Some(listener.into())
+            }
+            #[cfg(not(windows))]
+            { None }
+        }
         for to in ["127.0.0.1", "::1"] {
-            let lines = noted(None, |port| knock((to, port), &pairing_lines(false)));
+            let lines = noted(dual_stack(), |port| knock((to, port), &pairing_lines(false)));
             assert!(lines[0].starts_with("listening on port ") && lines[0].ends_with(" (IPv4 and IPv6)"), "{lines:?}");
             let from = if to == "::1" { "a connection from [::1]:" } else { "a connection from 127.0.0.1:" };
             assert!(lines[1].starts_with(from), "{lines:?}");
             assert!(lines.last().unwrap().ends_with("asked for a code"), "{to}: {lines:?}");
         }
         // However many are turned away, the one awaited is logged.
-        let lines = noted_for(None, Some("::1".parse().unwrap()), |port| {
+        let lines = noted_for(dual_stack(), Some("::1".parse().unwrap()), |port| {
             for _ in 0..NOTED + 5 { knock(("127.0.0.1", port), &pairing_lines(false)); }
             knock(("::1", port), &pairing_lines(false));
         });

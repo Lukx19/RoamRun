@@ -59,6 +59,23 @@ the using machine and the device, not through the key's machine.
   and `--for`, not a device name displayed in iOS Settings. A short node name on the same
   tailnet or its complete Tailscale DNS name is accepted; ambiguous names are rejected.
 
+## ZeroTier option for local key storage
+
+See the [profile and commands](../Rust/roamrunctl/README.md#direct-device-control-over-zerotier).
+Only the patched standalone CLI handles this option. Both sides must select it.
+The host restricts both listeners to its configured IPv4 and checks the source
+of each connection. The introducer accepts the configured phone LAN IP only.
+The control wire authenticates each line with Ed25519 over a fresh two-party
+challenge, the typed profile digest, a per-direction counter and the message.
+ZeroTier provides transport confidentiality. The device connection uses the
+existing Apple protocol. Its code stays on the host. Local preflight checks
+the adapter and source routes, without querying membership or confirming
+remote reachability. Recheck the LAN address when DHCP changes it.
+
+With no profile the usual Tailscale behavior applies. This extension does
+not change Xcode introduction, the iOS Introducer app, remote signing,
+MCP HTTP or the browser viewer. Existing desktop and iOS apps are unchanged.
+
 ## Ports and firewalls
 
 | Operation | Connection | TCP port |

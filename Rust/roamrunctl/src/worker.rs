@@ -1,0 +1,721 @@
+//! Outbound-only, fixed-function dashboard worker. Never interpret a shell
+//! command, arbitrary URL or executable from the coordinator.
+use crate::{device, wire, zerotier, Side};
+use base64::{
+    engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as URL},
+    Engine,
+};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ring::{aead, agreement, hkdf, rand::SystemRandom};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{mpsc, OnceLock},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(clap::Subcommand)]
+pub enum Action {
+    /// Paste the one-time invitation from the private dashboard
+    Enroll,
+    /// Run the enrolled worker in the foreground
+    Run,
+    /// Remove only the local dashboard registration
+    Leave,
+    #[command(hide = true)]
+    One,
+}
+
+type Result<T> = std::result::Result<T, &'static str>;
+const INVALID: &str = "invalid or expired dashboard message";
+const STORAGE: &str = "private worker storage unavailable";
+const NET: &str = "private coordinator unavailable";
+const BAD_ROUTE: &str = "check the enrolled ZeroTier route";
+const REV: &str = match option_env!("RR_REVISION") {
+    Some(r) => r,
+    None => "development",
+};
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    name: String,
+    ip: Ipv4Addr,
+    server: Ipv4Addr,
+    key: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Invite {
+    config: Config,
+    token: String,
+    until: u64,
+}
+#[derive(Clone, Deserialize, Serialize)]
+struct Phone {
+    name: String,
+    ip: Ipv4Addr,
+    lan: Ipv4Addr,
+}
+#[derive(Deserialize)]
+struct Packet {
+    body: String,
+    sig: String,
+}
+#[derive(Deserialize)]
+struct Reply {
+    nonce: String,
+    at: u64,
+    state: String,
+    device: Phone,
+    active: String,
+    launch: Option<Value>,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut out = [0; N];
+    getrandom::fill(&mut out).map_err(|_| INVALID)?;
+    Ok(out)
+}
+fn home() -> Result<PathBuf> {
+    let d = device::folder()
+        .map_err(|_| STORAGE)?
+        .with_file_name("worker");
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(&d).map_err(|_| STORAGE)?;
+    if !fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) {
+        return Err(STORAGE);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if fs::metadata(&d).map_err(|_| STORAGE)?.permissions().mode() & 0o077 != 0 {
+            return Err(STORAGE);
+        }
+    }
+    Ok(d)
+}
+fn local_to(other: Ipv4Addr) -> Option<(Ipv4Addr, String)> {
+    if !other.is_private() {
+        return None;
+    }
+    let own = zerotier::routed(other)?;
+    let list = if_addrs::get_if_addrs().ok()?;
+    if list.iter().any(|i| i.ip() == other) {
+        return None;
+    }
+    for i in list {
+        if !i.is_oper_up() {
+            continue;
+        }
+        if let if_addrs::IfAddr::V4(v) = i.addr {
+            let part = u32::from(other) & !u32::from(v.netmask);
+            if v.ip == own
+                && (1..=30).contains(&v.prefixlen)
+                && crate::same_net(own, other, v.netmask)
+                && part != 0
+                && part != !u32::from(v.netmask)
+            {
+                return Some((own, i.name));
+            }
+        }
+    }
+    None
+}
+fn decode<const N: usize>(encoded: &str) -> Result<[u8; N]> {
+    B64.decode(encoded)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or(INVALID)
+}
+fn verify(packet: Packet, key: &str, nonce: &str) -> Result<Reply> {
+    let k = VerifyingKey::from_bytes(&decode(key)?).map_err(|_| INVALID)?;
+    k.verify_strict(
+        format!("rr-reply-v1\n{}", packet.body).as_bytes(),
+        &Signature::from_bytes(&decode(&packet.sig)?),
+    )
+    .map_err(|_| INVALID)?;
+    let reply: Reply = serde_json::from_str(&packet.body).map_err(|_| INVALID)?;
+    if reply.nonce != nonce || reply.at.abs_diff(now()) > 30000 {
+        return Err(INVALID);
+    }
+    Ok(reply)
+}
+
+struct Agent {
+    cfg: Config,
+    signing: SigningKey,
+    phone: Option<Phone>,
+    wrapping: agreement::EphemeralPrivateKey,
+}
+fn ephemeral() -> Result<agreement::EphemeralPrivateKey> {
+    agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &SystemRandom::new())
+        .map_err(|_| INVALID)
+}
+fn public(k: &agreement::EphemeralPrivateKey) -> Result<String> {
+    Ok(B64.encode(k.compute_public_key().map_err(|_| INVALID)?))
+}
+fn cipher(
+    private: agreement::EphemeralPrivateKey,
+    peer: &str,
+    id: &str,
+) -> Result<aead::LessSafeKey> {
+    let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, decode::<65>(peer)?);
+    agreement::agree_ephemeral(private, &peer, |shared| {
+        let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, id.as_bytes()).extract(shared);
+        let mut bytes = [0; 32];
+        prk.expand(&[b"roamrun-code-v1"], &aead::AES_256_GCM)?
+            .fill(&mut bytes)?;
+        let key = aead::UnboundKey::new(&aead::AES_256_GCM, &bytes);
+        bytes.fill(0);
+        key.map(aead::LessSafeKey::new)
+    })
+    .and_then(|x| x)
+    .map_err(|_| INVALID)
+}
+fn seal(peer: &str, id: &str, digits: &str) -> Result<Value> {
+    if digits.len() != 6 || !digits.bytes().all(|n| n.is_ascii_digit()) {
+        return Err(INVALID);
+    }
+    let key = ephemeral()?;
+    let sender = public(&key)?;
+    let iv = random::<12>()?;
+    let mut data = digits.as_bytes().to_vec();
+    cipher(key, peer, id)?
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(iv),
+            aead::Aad::from(id.as_bytes()),
+            &mut data,
+        )
+        .map_err(|_| INVALID)?;
+    Ok(json!({"pub":sender,"iv":B64.encode(iv),"data":B64.encode(data)}))
+}
+fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+    v[k].as_str().ok_or(INVALID)
+}
+fn unseal(k: agreement::EphemeralPrivateKey, id: &str, b: &Value) -> Result<[u8; 6]> {
+    let mut data = decode::<22>(field(b, "data")?)?;
+    let plain = cipher(k, field(b, "pub")?, id)?
+        .open_in_place(
+            aead::Nonce::assume_unique_for_key(decode(field(b, "iv")?)?),
+            aead::Aad::from(id.as_bytes()),
+            &mut data,
+        )
+        .map_err(|_| INVALID)?;
+    if !plain.iter().all(u8::is_ascii_digit) {
+        return Err(INVALID);
+    }
+    let result = plain.try_into().map_err(|_| INVALID);
+    data.fill(0);
+    result
+}
+
+impl Agent {
+    fn poll(&mut self, invite: &str, event: &Value) -> Result<Reply> {
+        let c = &self.cfg;
+        let (ip, iface) = local_to(c.server).ok_or(BAD_ROUTE)?;
+        if ip != c.ip {
+            return Err(BAD_ROUTE);
+        }
+        let nonce = URL.encode(random::<24>()?);
+        let near = self
+            .phone
+            .as_ref()
+            .and_then(|d| local_to(d.lan))
+            .is_some_and(|(own, _)| own != ip);
+        let saved = self.phone.as_ref().map_or("unknown", |d| {
+            device::dashboard_record(&d.name, d.ip, false)
+        });
+        let body=json!({"name":c.name,"ip":c.ip,"public":B64.encode(self.signing.verifying_key().as_bytes()),
+        "interface":iface,"platform":std::env::consts::OS,"arch":std::env::consts::ARCH,"revision":REV,
+        "nonce":nonce,"at":now(),"invite":invite,"near":near,"saved":saved,"wrap":public(&self.wrapping)?,
+        "adb":adb_path().is_some(),"event":event}).to_string();
+        let sig = B64.encode(
+            self.signing
+                .sign(format!("rr-worker-v1\n{body}").as_bytes())
+                .to_bytes(),
+        );
+        let timeout = Duration::from_secs(5);
+        let mut s =
+            TcpStream::connect_timeout(&(c.server, wire::PORT).into(), timeout).map_err(|_| NET)?;
+        if s.local_addr().map_err(|_| NET)?.ip() != c.ip {
+            return Err(BAD_ROUTE);
+        }
+        s.set_read_timeout(Some(timeout))
+            .and_then(|_| s.set_write_timeout(Some(timeout)))
+            .map_err(|_| NET)?;
+        writeln!(s, "\x04{}", json!({"body":body,"sig":sig})).map_err(|_| NET)?;
+        let mut line = String::new();
+        BufReader::new(s.take(16384))
+            .read_line(&mut line)
+            .map_err(|_| NET)?;
+        let reply = verify(
+            serde_json::from_str(line.trim()).map_err(|_| INVALID)?,
+            &c.key,
+            &nonce,
+        )?;
+        self.phone = Some(reply.device.clone());
+        Ok(reply)
+    }
+}
+
+static DISPLAY: OnceLock<(String, String)> = OnceLock::new();
+pub fn ready() {
+    if DISPLAY.get().is_some() {
+        println!("{}", json!({"stage":"ready"}))
+    }
+}
+pub fn display(digits: &str) -> bool {
+    let Some((id, peer)) = DISPLAY.get() else {
+        return false;
+    };
+    if let Ok(b) = seal(peer, id, digits) {
+        println!("{}", json!({"stage":"sealed","box":b}))
+    }
+    true
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+fn adb_path() -> Option<PathBuf> {
+    let file = if cfg!(windows) { "adb.exe" } else { "adb" };
+    let mut dirs: Vec<_> = ["ANDROID_SDK_ROOT", "ANDROID_HOME"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|p| PathBuf::from(p).join("platform-tools"))
+        .collect();
+    if let Some(p) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(p).join("Android/Sdk/platform-tools"))
+    }
+    if let Some(p) = std::env::var_os("HOME") {
+        dirs.push(PathBuf::from(p).join("Library/Android/sdk/platform-tools"))
+    }
+    dirs.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    dirs.into_iter()
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(file))
+        .find(|p| p.is_file())
+}
+fn port(v: &Value) -> Result<u16> {
+    v.as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|n| *n >= 30000 && ![38443, 41830].contains(n))
+        .ok_or(INVALID)
+}
+fn adb(cmd: &str, target: &str, pin: Option<&[u8]>) -> Result<String> {
+    let mut child = Command::new(adb_path().ok_or("adb-missing")?)
+        .env_remove("ADB_SERVER_SOCKET")
+        .env_remove("ADB_SERVER_PORT")
+        .env_remove("ANDROID_ADB_SERVER_ADDRESS")
+        .env_remove("ANDROID_ADB_SERVER_PORT")
+        .env_remove("ADB_TRACE")
+        .args(["-P", "5037"])
+        .args(if cmd == "get-state" {
+            vec!["-s", target, cmd]
+        } else {
+            vec![cmd, target]
+        })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| NET)?;
+    if let (Some(d), Some(mut input)) = (pin, child.stdin.take()) {
+        input
+            .write_all(d)
+            .and_then(|_| input.write_all(b"\n"))
+            .map_err(|_| NET)?;
+    }
+    let start = Instant::now();
+    loop {
+        if child.try_wait().map_err(|_| NET)?.is_some() {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(25) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(NET);
+        }
+        thread::sleep(Duration::from_millis(100))
+    }
+    let result = child.wait_with_output().map_err(|_| NET)?;
+    if !result.status.success() {
+        return Err(NET);
+    }
+    Ok(String::from_utf8_lossy(&result.stdout).trim().to_owned())
+}
+fn android(job: &Value, mut code: Option<[u8; 6]>, cfg: &Config) -> Result<()> {
+    let addr: Ipv4Addr = field(job, "address")?.parse().map_err(|_| INVALID)?;
+    let (source, _) = local_to(addr).ok_or(BAD_ROUTE)?;
+    if addr == cfg.server || (source == cfg.ip) != job["overlay"].as_bool().ok_or(INVALID)? {
+        return Err(BAD_ROUTE);
+    }
+    let connect = port(&job["connect"])?;
+    if let Some(ref mut digits) = code {
+        let pairing = port(&job["pair"])?;
+        if pairing == connect {
+            return Err(INVALID);
+        }
+        let paired = adb("pair", &format!("{addr}:{pairing}"), Some(digits));
+        digits.fill(0);
+        if !paired?.contains("Successfully paired") {
+            return Err(NET);
+        }
+        println!("{}", json!({"stage":"paired"}))
+    }
+    let target = format!("{addr}:{connect}");
+    adb("connect", &target, None)?;
+    if adb("get-state", &target, None)? != "device" {
+        return Err(NET);
+    }
+    Ok(())
+}
+
+fn cfg_at(dir: &Path) -> Result<Config> {
+    serde_json::from_slice(
+        &fs::read(dir.join("server.json")).map_err(|_| "enroll this computer first")?,
+    )
+    .map_err(|_| INVALID)
+}
+fn one(dir: &Path) -> Result<()> {
+    let cfg = cfg_at(dir)?;
+    let mut line = String::new();
+    io::stdin()
+        .lock()
+        .take(16384)
+        .read_line(&mut line)
+        .map_err(|_| INVALID)?;
+    let mut input: Value = serde_json::from_str(line.trim()).map_err(|_| INVALID)?;
+    line.clear();
+    let job = input["job"].take();
+    let id = field(&job, "id")?;
+    if !valid_id(id) || local_to(cfg.server).is_none_or(|(addr, _)| addr != cfg.ip) {
+        return Err(INVALID);
+    }
+    let action = field(&job, "action")?;
+    // The supervisor owns the other end. A stopped supervisor must not
+    // leave a helper advertising or making a second attempt.
+    thread::spawn(move || {
+        let _ = io::stdin().read_exact(&mut [0]);
+        std::process::exit(1)
+    });
+    if action == "android" || action == "reconnect" {
+        let pin = if action == "android" {
+            Some(serde_json::from_value::<[u8; 6]>(input["pin"].take()).map_err(|_| INVALID)?)
+        } else {
+            None
+        };
+        return android(&job, pin, &cfg);
+    }
+    let phone: Phone = serde_json::from_value(job["device"].clone()).map_err(|_| INVALID)?;
+    if local_to(phone.ip).is_none_or(|(own, _)| own != cfg.ip) || phone.ip == cfg.server {
+        return Err(BAD_ROUTE);
+    }
+    if action == "test" {
+        return if device::dashboard_record(&phone.name, phone.ip, true) == "connected" {
+            Ok(())
+        } else {
+            Err(NET)
+        };
+    }
+    if action != "pair"
+        || job["profile"]["relay"]["ip"] != cfg.server.to_string()
+        || job["profile"]["device"] != job["device"]
+    {
+        return Err(INVALID);
+    }
+    let side = match field(&job, "role")? {
+        "host" => Side::Host,
+        "near" => Side::Near,
+        _ => return Err(INVALID),
+    };
+    DISPLAY
+        .set((id.to_string(), field(&job, "wrap")?.to_owned()))
+        .map_err(|_| INVALID)?;
+    let profile = dir.join(format!("{id}.json"));
+    device::own_whole(&profile, job["profile"].to_string().as_bytes()).map_err(|_| STORAGE)?;
+    let result = crate::start_session(
+        side,
+        zerotier::Options::session(profile.clone(), dir.join("worker.key")),
+        false,
+    );
+    let _ = fs::remove_file(profile);
+    result.map(|_| ()).map_err(|_| NET)
+}
+
+struct Running {
+    id: String,
+    child: Child,
+    events: mpsc::Receiver<Value>,
+    deadline: Instant,
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Ok(dir) = home() {
+            let _ = fs::remove_file(dir.join(format!("{}.json", self.id)));
+        }
+    }
+}
+fn consume(dir: &Path, id: &str) -> Result<()> {
+    if !valid_id(id) {
+        return Err(INVALID);
+    }
+    let file = device::own_file(&dir.join(format!("spent-{id}"))).map_err(|_| INVALID)?;
+    file.sync_all().map_err(|_| STORAGE)
+}
+fn launch(dir: &Path, worker: &mut Agent, job: &Value) -> Result<Running> {
+    let id = field(job, "id")?.to_owned();
+    let left = job["until"].as_u64().ok_or(INVALID)?.saturating_sub(now());
+    if !(1..=45000).contains(&left) {
+        return Err(INVALID);
+    }
+    consume(dir, &id)?;
+    let mut pin = None;
+    if job["action"] == "android" {
+        let old = std::mem::replace(&mut worker.wrapping, ephemeral()?);
+        pin = Some(unseal(old, &id, &job["box"])?)
+    }
+    let mut cmd = Command::new(std::env::current_exe().map_err(|_| STORAGE)?);
+    let mut child = cmd
+        .args(["worker", "one"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| STORAGE)?;
+    writeln!(
+        child.stdin.as_mut().ok_or(STORAGE)?,
+        "{}",
+        json!({"job":job,"pin":pin})
+    )
+    .map_err(|_| STORAGE)?;
+    if let Some(mut p) = pin.take() {
+        p.fill(0)
+    }
+    let out = child.stdout.take().ok_or(STORAGE)?;
+    let (tx, events) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(out.take(8192)).lines().map_while(|r| r.ok()) {
+            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                if matches!(value["stage"].as_str(), Some("sealed" | "ready" | "paired")) {
+                    let _ = tx.send(value);
+                }
+            }
+        }
+    });
+    Ok(Running {
+        id,
+        child,
+        events,
+        deadline: Instant::now() + Duration::from_secs(450),
+    })
+}
+fn supervise(dir: &Path, mut agent: Agent) -> Result<()> {
+    let mut running: Option<Running> = None;
+    let mut event = Value::Null;
+    let mut last = Instant::now();
+    loop {
+        if let Some(run) = running.as_mut() {
+            if last.elapsed() > Duration::from_secs(18) || Instant::now() > run.deadline {
+                event = json!({"id":run.id,"stage":"failed"});
+                running = None;
+            } else if event.is_null() {
+                if let Ok(mut next) = run.events.try_recv() {
+                    next["id"] = json!(run.id);
+                    event = next;
+                } else if let Some(status) = run.child.try_wait().map_err(|_| STORAGE)? {
+                    event = json!({"id":run.id,"stage":if status.success(){"done"}else{"failed"}});
+                    running = None;
+                }
+            }
+        }
+        let Ok(reply) = agent.poll("", &event) else {
+            thread::sleep(Duration::from_secs(3));
+            continue;
+        };
+        last = Instant::now();
+        if reply.state != "approved" {
+            return Err("registration revoked or expired");
+        }
+        event = Value::Null;
+        if running.as_ref().is_some_and(|r| r.id != reply.active) {
+            running = None
+        }
+        if let Some(job) = reply
+            .launch
+            .filter(|j| running.is_none() && j["id"] == reply.active)
+        {
+            match launch(dir, &mut agent, &job) {
+                Ok(run) => running = Some(run),
+                Err(_) => event = json!({"id":reply.active,"stage":"failed"}),
+            }
+        }
+        thread::sleep(Duration::from_millis(if running.is_some() {
+            600
+        } else {
+            2500
+        }));
+    }
+}
+
+fn operation(action: Action) -> Result<()> {
+    let dir = home()?;
+    let key = dir.join("worker.key");
+    let file = dir.join("server.json");
+    match action {
+        Action::One => one(&dir),
+        Action::Leave => {
+            if file.exists() {
+                fs::remove_file(&file).map_err(|_| STORAGE)?
+            }
+            if key.exists() {
+                fs::remove_file(&key).map_err(|_| STORAGE)?
+            }
+            Ok(())
+        }
+        Action::Enroll => {
+            if file.exists() {
+                return Err("already enrolled; stop the worker and leave before replacing this registration");
+            }
+            let raw = rpassword::prompt_password("Paste invitation from your private dashboard: ")
+                .map_err(|_| INVALID)?;
+            if raw.len() > 2048 {
+                return Err(INVALID);
+            }
+            let inv: Invite = serde_json::from_slice(&URL.decode(raw.trim()).map_err(|_| INVALID)?)
+                .map_err(|_| INVALID)?;
+            if !inv.config.ip.is_private()
+                || !inv.config.server.is_private()
+                || inv.until <= now()
+                || inv.until > now() + 660000
+            {
+                return Err(INVALID);
+            }
+            if !key.exists() {
+                zerotier::identity(&key).map_err(|_| STORAGE)?;
+            }
+            let signing = zerotier::secret(&key).map_err(|_| STORAGE)?;
+            let digest = Sha256::digest(signing.verifying_key().as_bytes());
+            note!(
+                "Approve {} in your dashboard only if the fingerprint matches: {}",
+                inv.config.name,
+                URL.encode(&digest[..12])
+            );
+            let mut agent = Agent {
+                cfg: inv.config,
+                signing,
+                phone: None,
+                wrapping: ephemeral()?,
+            };
+            while now() < inv.until {
+                let reply = agent.poll(&inv.token, &Value::Null)?;
+                match reply.state.as_str() {
+                    "pending" => thread::sleep(Duration::from_secs(2)),
+                    "approved" => {
+                        device::own_whole(
+                            &file,
+                            &serde_json::to_vec(&agent.cfg).map_err(|_| STORAGE)?,
+                        )
+                        .map_err(|_| STORAGE)?;
+                        note!("Enrolled. Start the worker with worker run.");
+                        return Ok(());
+                    }
+                    _ => return Err(INVALID),
+                }
+            }
+            Err(INVALID)
+        }
+        Action::Run => {
+            if std::env::var_os(crate::PROXY).is_some() {
+                return Err("disable the device proxy first");
+            }
+            let lock = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join("running.lock"))
+                .map_err(|_| STORAGE)?;
+            lock.try_lock().map_err(|_| "another worker is running")?;
+            let agent = Agent {
+                cfg: cfg_at(&dir)?,
+                signing: zerotier::secret(&key).map_err(|_| STORAGE)?,
+                phone: None,
+                wrapping: ephemeral()?,
+            };
+            supervise(&dir, agent)
+        }
+    }
+}
+pub fn run(action: Action) -> i32 {
+    match operation(action) {
+        Ok(()) => 0,
+        Err(why) => {
+            note!("Worker: {why}");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn display_is_bound_to_attempt_and_private_key() {
+        let k = ephemeral().unwrap();
+        let b = seal(&public(&k).unwrap(), "a", "123456").unwrap();
+        assert_eq!(unseal(k, "a", &b).unwrap(), *b"123456");
+        let s = ephemeral().unwrap();
+        let b = seal(&public(&s).unwrap(), "b", "001234").unwrap();
+        assert!(unseal(s, "c", &b).is_err());
+        assert!(seal("invalid", "a", "123456").is_err());
+    }
+    #[test]
+    fn enrollment_pins_the_server_and_nonce() {
+        let k = SigningKey::from_bytes(&[7; 32]);
+        let key = B64.encode(k.verifying_key().as_bytes());
+        let make = || {
+            let body=json!({"at":now(),"nonce":"ok","state":"approved","active":"","device":{"name":"phone","ip":"10.12.0.5","lan":"192.168.10.13"}}).to_string();
+            let sig = B64.encode(k.sign(format!("rr-reply-v1\n{body}").as_bytes()).to_bytes());
+            Packet { body, sig }
+        };
+        assert!(verify(make(), &key, "ok").is_ok());
+        assert!(verify(make(), &key, "stale").is_err());
+        assert!(verify(make(), &B64.encode([9; 32]), "ok").is_err());
+    }
+    #[test]
+    fn no_overwrite_or_path_jobs() {
+        let d = std::env::temp_dir().join(URL.encode(random::<16>().unwrap()));
+        fs::create_dir(&d).unwrap();
+        let id = "e".repeat(32);
+        assert!(consume(&d, "../bad").is_err());
+        consume(&d, &id).unwrap();
+        assert!(consume(&d, &id).is_err());
+        fs::remove_dir_all(&d).unwrap();
+        for bad in [0, 5037, 38443, 41830, 65536] {
+            assert!(port(&json!(bad)).is_err())
+        }
+    }
+}

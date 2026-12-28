@@ -182,6 +182,21 @@ unsafe impl Send for Pairing {}
 unsafe impl Sync for Pairing {}
 
 impl Pairing {
+    /// Reuse the normal Apple negotiation over a single outbound rendezvous socket.
+    /// No local TCP listener, including on loopback.
+    pub fn from_outbound(name: &str, model: &str, host: &str, socket: std::net::TcpStream) -> Result<(Pairing, String), String> {
+        let remote = socket.peer_addr().map_err(|e| e.to_string())?;
+        socket.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).thread_stack_size(crate::STACK).enable_all().build().map_err(|e| e.to_string())?;
+        let stream = {
+            let _guard = runtime.enter();
+            tokio::net::TcpStream::from_std(socket).map_err(|e| e.to_string())?
+        };
+        let input = crate::PairInput::Reverse(tokio::sync::Mutex::new(Some(stream)));
+        let (pairing, advert) = crate::prepare_pairing(name, model, host, runtime, input, Some(remote.ip()), remote.port())?;
+        Ok((Pairing(Box::into_raw(Box::new(pairing))), advert))
+    }
+
     /// Listens on `listener` (this call's from here on) for connections from `only` alone.
     /// The second value is what to offer: JSON {"port":…,"identifier":…,"txt":{…}}.
     pub fn listen_on(name: &str, model: &str, host: &str, listener: std::net::TcpListener, only: &str) -> Result<(Pairing, String), String> {
@@ -250,4 +265,18 @@ mod tests {
         assert_eq!(readable("timed out"), "timed out");
         assert_eq!(readable("x: Data([1, 2, 3])"), "x: Data([1, 2, 3])");
     }
+}
+
+/// Send link-local Bonjour responses from the LAN's mDNS port alongside
+/// the platform responder. Never bind a wildcard or join other interfaces.
+pub fn bonjour_sender(local: std::net::Ipv4Addr) -> std::io::Result<std::net::UdpSocket> {
+    use socket2::{Domain, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
+    socket.set_reuse_address(true)?;
+    #[cfg(target_os = "macos")]
+    socket.set_reuse_port(true)?;
+    socket.set_multicast_if_v4(&local)?;
+    socket.set_multicast_ttl_v4(255)?;
+    socket.bind(&std::net::SocketAddr::from((local, 5353)).into())?;
+    Ok(socket.into())
 }

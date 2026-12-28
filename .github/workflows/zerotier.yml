@@ -1,0 +1,108 @@
+name: ZeroTier CLI
+on:
+  push:
+    branches: [feature/zerotier]
+    tags: ['zt-v*']
+  workflow_dispatch:
+
+concurrency:
+  group: zt-cli-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.repository == 'Lukx19/RoamRun'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-latest, target: x86_64-pc-windows-msvc, os: windows-x64}
+          - {runner: macos-15-intel, target: aarch64-apple-darwin, os: macos-arm64}
+          - {runner: macos-15-intel, target: x86_64-apple-darwin, os: macos-x64}
+          - {runner: ubuntu-latest, target: x86_64-unknown-linux-musl, os: linux-x64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: Rust/roamrunctl
+    env:
+      RR_REVISION: ${{ github.sha }}
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: ${{ matrix.target }}
+      PACKAGE: roamrunctl-zt-${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust components and target
+        run: |
+          cargo --version
+          rustup component add clippy
+          rustup target add "$TARGET"
+          if [[ "$TARGET" == *musl ]]; then sudo apt-get update -qq && sudo apt-get install -y musl-tools; fi
+      - name: Check standalone CLI and pairing transport
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/checks"
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+          (cd ../RoamRunDevice && cargo test --locked --lib)
+      - name: Check licenses and locked dependencies
+        if: runner.os == 'Linux'
+        run: |
+          cargo fetch --locked
+          cargo metadata --format-version 1 --locked | ../../scripts/third-party-licenses.py roamrunctl > "$RUNNER_TEMP/licenses"
+          cmp THIRD-PARTY-LICENSES.txt "$RUNNER_TEMP/licenses"
+      - name: Package tested CLI
+        run: |
+          if [[ "$TARGET" == *musl ]]; then export CC_x86_64_unknown_linux_musl=musl-gcc; fi
+          cargo build --locked --target "$TARGET" --release
+          exe=roamrunctl
+          if [[ "$RUNNER_OS" == Windows ]]; then exe=roamrunctl.exe; fi
+          mkdir "$PACKAGE" dist
+          cp "target/$TARGET/release/$exe" README.md THIRD-PARTY-LICENSES.txt ../../LICENSE ../../docs/zerotier.md "$PACKAGE/"
+          echo "$GITHUB_SHA" > "$PACKAGE/REVISION"
+          cp ../../docs/worker.md "$PACKAGE/"
+          if [[ "$RUNNER_OS" == Windows ]]; then cp ../../scripts/worker-windows.ps1 "$PACKAGE/"; fi
+          if [[ "$RUNNER_OS" == macOS ]]; then cp ../../scripts/worker-mac.command "$PACKAGE/"; fi
+          if [[ "$TARGET" == aarch64-apple-darwin ]]; then
+            lipo "$PACKAGE/$exe" -verify_arch arm64
+            codesign --verify --strict "$PACKAGE/$exe"
+          else
+            "$PACKAGE/$exe" worker --help | grep -q enroll
+            "$PACKAGE/$exe" pair rendezvous --help | grep -q zerotier
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            7z a -tzip "dist/$PACKAGE.zip" "$PACKAGE" >/dev/null
+          else
+            COPYFILE_DISABLE=1 tar -czf "dist/$PACKAGE.tar.gz" "$PACKAGE"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ env.PACKAGE }}
+          path: Rust/roamrunctl/dist/*
+          if-no-files-found: error
+          retention-days: 14
+  release:
+    if: github.repository == 'Lukx19/RoamRun' && startsWith(github.ref, 'refs/tags/zt-v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          pattern: roamrunctl-zt-*
+          merge-multiple: true
+      - name: Publish the tested archives with checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum roamrunctl-zt-windows-x64.zip roamrunctl-zt-macos-arm64.tar.gz roamrunctl-zt-macos-x64.tar.gz roamrunctl-zt-linux-x64.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "RoamRun ZeroTier $GITHUB_REF_NAME" \
+            --notes "Unofficial standalone builds from $GITHUB_SHA. See docs/zerotier.md. No Apple notarization or Windows publisher signature. Discovery-only mode requires an iPhone compatibility check." \
+            SHA256SUMS roamrunctl-zt-windows-x64.zip roamrunctl-zt-macos-arm64.tar.gz roamrunctl-zt-macos-x64.tar.gz roamrunctl-zt-linux-x64.tar.gz

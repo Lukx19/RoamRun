@@ -1,0 +1,24 @@
+name: Verify login update packages
+on:
+  push:
+    branches: [build/worker-channel]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Lukx19/RoamRun'
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Check both installer scripts and verify a release without installing it
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/worker-windows.ps1).Path,[ref]$tokens,[ref]$errors) | Out-Null
+          if ($errors.Count -ne 0) { throw 'Invalid installer' }
+          .\updates\worker-update.ps1 -Mode Check
