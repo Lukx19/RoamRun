@@ -21,6 +21,8 @@ pub struct Options {
     identity: Option<PathBuf>,
     #[arg(skip)]
     require_relay: bool,
+    #[arg(skip)]
+    pub(crate) replace: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -127,11 +129,20 @@ impl Computer {
 }
 
 impl Options {
+    pub fn wifi(path: PathBuf, replace: bool) -> Self {
+        Self {
+            zerotier: Some(path),
+            identity: None,
+            require_relay: false,
+            replace,
+        }
+    }
     pub fn session(path: PathBuf, identity: PathBuf) -> Self {
         Self {
             zerotier: Some(path),
             identity: Some(identity),
             require_relay: true,
+            replace: false,
         }
     }
 
