@@ -11,11 +11,11 @@ permissions:
 jobs:
   mac:
     if: github.repository == 'Lukx19/RoamRun'
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 55
     env:
-      SOURCE_REVISION: 8421c760290ffc838402a4227c9d2a48b8fbb00d
-      RR_REVISION: 8421c760290ffc838402a4227c9d2a48b8fbb00d
+      SOURCE_REVISION: e018568352f6145e3140f2975fd8e431f437450a
+      RR_REVISION: e018568352f6145e3140f2975fd8e431f437450a
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
       run:
@@ -43,7 +43,7 @@ jobs:
           bin=target/aarch64-apple-darwin/release/roamrunctl
           lipo "$bin" -verify_arch arm64
           codesign --verify --strict "$bin"
-          "$bin" worker --help | grep -q enroll
+          "$bin" worker --help | grep -q join
           "$bin" pair rendezvous --help | grep -q zerotier
           pkg=roamrunctl-zt-macos-arm64
           mkdir "$pkg"
