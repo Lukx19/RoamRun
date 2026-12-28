@@ -3,6 +3,7 @@ import SwiftUI
 
 struct DashboardWorkerView: View {
     @ObservedObject private var worker = DashboardWorker.shared
+    @State private var address = ""
     @State private var confirmStop = false
 
     var body: some View {
@@ -34,8 +35,16 @@ struct DashboardWorkerView: View {
                     .frame(maxWidth: .infinity)
                 }
             } else if !worker.busy {
-                Text("Choose roamrun.json from your private installer once. If already enrolled, select Start.")
+                Text("Join with your trusted dashboard address. If already enrolled, select Start.")
                     .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    TextField("https://dashboard.example", text: $address)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Join") {
+                        worker.start(join: address.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                    .disabled(address.isEmpty)
+                }
             }
             Divider()
             HStack {

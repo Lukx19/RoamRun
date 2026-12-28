@@ -108,7 +108,8 @@ func everyDocumentedCommandParses(_ doc: String) throws {
             checked += 1
             if command == "worker" {
                 // clap in the bundled Rust executable owns these arguments.
-                let commands = [["worker", "code", "--profile", "./roamrun.json"],
+                let commands = [["worker", "join", "https://dashboard.example"],
+                                ["worker", "code", "--profile", "./roamrun.json"],
                                 ["worker", "run"], ["worker", "leave"]]
                 #expect(commands.contains(words), "\(doc): roamrun \(m.1)")
             } else if command == "init" {

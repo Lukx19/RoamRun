@@ -193,7 +193,7 @@ impl Lab {
         self.sweep(t);
         let action = field(&d, "action")?;
         let keys: &[&str] = match action {
-            "status" => &[],
+            "status" | "discovery" => &[],
             "open" => &["id", "secret"],
             "cancel" => &["id"],
             "review" => &["confirm"],
@@ -214,6 +214,11 @@ impl Lab {
             o.len() == keys.len() + 1 && keys.iter().all(|k| o.contains_key(*k))
         }))?;
         match action {
+            "discovery" => {
+                return Ok(
+                    json!({"server":self.policy.relay.ip,"key":B64.encode(self.store.signer.verifying_key().as_bytes())}),
+                );
+            }
             "status" => {}
             "open" | "cancel" => {
                 let a = self

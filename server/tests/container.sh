@@ -22,6 +22,16 @@ printf 'user = "admin:%s"\n' "$(sudo cat dashboard.secret)" |
   curl -fsS -K - -H 'Origin: http://127.0.0.1:38444' -H 'Content-Type: application/json' \
     -H 'X-RoamRun: 1' -d '{"action":"status"}' http://127.0.0.1:38444/api |
   jq -e '.computers | length == 2'
+test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:38444/.well-known/roamrun)" = 401
+# Simulate a trusted HTTPS terminator on the disposable Docker bridge.
+gateway=$(docker inspect -f '{{range.NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$(docker compose ps -q dashboard)")
+WORKER_JOIN=1 ORIGIN=https://dashboard.example TRUSTED_PROXY="$gateway" docker compose up --wait --no-deps --no-build -d dashboard
+probe=(curl -fsS -H 'Host: dashboard.example' -H 'X-Forwarded-Proto: https')
+"${probe[@]}" http://127.0.0.1:38444/.well-known/roamrun | jq -e 'keys==["key","server"] and (.key|length)==44'
+for path in / /api /installer '/.well-known/roamrun?extra';do
+  test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: dashboard.example' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:38444$path")" = 401
+done
+test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: dashboard.example' http://127.0.0.1:38444/.well-known/roamrun)" = 403
 docker cp "$(docker compose ps -q dashboard):/roamrun-server" .
 sha256sum roamrun-server > SHA256SUMS
 docker save "$RR_IMAGE" | gzip > image.tar.gz

@@ -250,3 +250,47 @@ fn routed_vpn_assignments_accept_host_routes_not_public_ips() {
     p["host"]["ip"] = json!("100.128.0.1");
     assert!(Lab::new(serde_json::from_value(p).unwrap(), dir.path()).is_err());
 }
+
+#[test]
+fn discovery_only_assigns_the_transport_slot_on_signed_enrollment() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    let ip = l.policy.host.ip;
+    let key = SigningKey::from_bytes(&[9; 32]);
+    let meta = l.owner(json!({"action":"discovery"}), T).unwrap();
+    assert_eq!(
+        meta,
+        json!({"server":l.policy.relay.ip,"key":B64.encode(l.store.signer.verifying_key().as_bytes())})
+    );
+    let sign = |alias: &str, invite: &str| {
+        let mut h: Value =
+            serde_json::from_str(packet(&key, invite)["body"].as_str().unwrap()).unwrap();
+        h["name"] = json!(alias);
+        let body = h.to_string();
+        json!({"body":body,"sig":B64.encode(key.sign(format!("rr-worker-v1\n{body}").as_bytes()).to_bytes())})
+    };
+    let request = format!("code-v1:{}", URL.encode([1; 24]));
+    assert!(l.poll(ip, &sign("", ""), T).is_err());
+    assert!(l.poll(ip, &sign("another", &request), T).is_err());
+    let p = sign("", &request);
+    assert!(l.poll(l.policy.introducer.ip, &p, T).is_err());
+    let read = |r: Value| serde_json::from_str::<Value>(r["body"].as_str().unwrap()).unwrap();
+    let d = read(l.poll(ip, &p, T).unwrap());
+    assert_eq!(d["name"], "desk");
+    assert_eq!(d["state"], "display");
+    assert!(l.poll(ip, &p, T).is_err());
+    assert!(l.live.is_empty());
+    let review = l
+        .owner(json!({"action":"lookup","pin":d["pin"]}), T)
+        .unwrap();
+    l.owner(
+        json!({"action":"confirm","name":"desk","ticket":review["ticket"]}),
+        T,
+    )
+    .unwrap();
+    assert!(l.poll(ip, &sign("", ""), T).is_err());
+    assert_eq!(
+        read(l.poll(ip, &sign("desk", ""), T).unwrap())["state"],
+        "approved"
+    );
+}

@@ -34,6 +34,7 @@ services:
       ORIGIN: "${ORIGIN:-http://127.0.0.1:38444}"
       DASHBOARD_SECRET_FILE: /run/secrets/dashboard
       AUTH_MODE: "${AUTH_MODE:-basic}"
+      WORKER_JOIN: "${WORKER_JOIN:-0}"
       TRUSTED_PROXY: "${TRUSTED_PROXY:-}"
     secrets: [dashboard]
     ports:

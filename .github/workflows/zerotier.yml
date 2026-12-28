@@ -1,7 +1,7 @@
 name: ZeroTier CLI
 on:
   push:
-    branches: [main, 'release/pin-enrollment']
+    branches: [main, 'release/url-join']
     paths: ["Rust/**", "scripts/worker-*", ".github/workflows/zerotier.yml", "Info.plist"]
     tags: ['zt-v*']
   workflow_dispatch:
@@ -73,6 +73,7 @@ jobs:
             lipo "$PACKAGE/$exe" -verify_arch arm64
             codesign --verify --strict "$PACKAGE/$exe"
           else
+            "$PACKAGE/$exe" worker join --help | grep -q "worker join"
             "$PACKAGE/$exe" worker code --help | grep -q -- --profile
             "$PACKAGE/$exe" worker run --help | grep -q 'worker run'
             "$PACKAGE/$exe" pair rendezvous --help | grep -q zerotier

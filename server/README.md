@@ -37,6 +37,14 @@ Open [the local dashboard](http://127.0.0.1:38444) on the server. Sign in as `ad
 
 > Keep the process running and preserve `state/`. It holds the server identity and approved computers.
 
+## Enable URL enrollment
+
+For a private HTTPS dashboard, set `WORKER_JOIN=1` on the web service. This is optional and off by default. Keep the private installer for local HTTP or private certificates outside the worker’s bundled trust store.
+
+- **What it exposes** · A password-free HTTPS GET to `/.well-known/roamrun` returns the coordinator VPN address and its public verification key. Limit access to the intended network. If using SSO, let only this exact GET reach the server without a login redirect.
+- **What stays protected** · The coordinator identifies computers by configured VPN source. Each worker generates its own key. Approval still requires a matching PIN and fingerprint in the authenticated dashboard.
+- **Start** · Follow the [worker guide](../docs/worker.md#enroll-a-computer). Workers need direct access to both HTTPS and coordinator TCP 41830. No inbound port is required on the computer.
+
 ## Using another screen
 
 | Where you open the dashboard | How to connect |

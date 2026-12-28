@@ -1,7 +1,7 @@
 name: Integrated Mac app
 on:
   push:
-    branches: ['release/integrated-worker']
+    branches: ['release/url-join']
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,6 +30,7 @@ jobs:
           make app SIGN_ID=-
           codesign --verify --deep --strict RoamRun.app
           bin=RoamRun.app/Contents/MacOS/RoamRun
+          "$bin" worker join --help | grep -q "worker join"
           "$bin" worker code --help | grep -q -- --profile
           "$bin" worker run --help | grep -q 'worker run'
           "$bin" worker --help | grep -q code

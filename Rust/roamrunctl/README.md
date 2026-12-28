@@ -516,6 +516,10 @@ troubleshooting, and untested configurations. If you are reading this README fro
 downloaded release archive, use the [online reference](https://github.com/mh-mobile/RoamRun/blob/main/docs/roamrunctl-reference.md)
 and check that it describes your release. See also [SECURITY.md](https://github.com/mh-mobile/RoamRun/blob/main/SECURITY.md).
 
+### Join a dashboard
+
+Run `roamrunctl worker join https://dashboard.example` with your own trusted HTTPS origin. The server must have `WORKER_JOIN=1` and your VPN address configured. Match the PIN and fingerprint in the authenticated dashboard. Approval starts the foreground worker. To resume later use `roamrunctl worker run`. See the [worker guide](https://github.com/Lukx19/RoamRun/blob/main/docs/worker.md).
+
 ### Enroll using a display code
 
 An authenticated dashboard can package this worker with a private `roamrun.json`
