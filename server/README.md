@@ -18,19 +18,22 @@
 | `device` | iPhone VPN address and current Wi-Fi IPv4 |
 | `additional` | Optional extra computers |
 
-**3. Start** · Allow your workers and iPhone to reach TCP **41830** on the server’s VPN address. Run as an ordinary user from the extracted folder.
+**3. Set the dashboard password** · The username is `admin`. **There is no default password.** From the extracted folder, run these commands as an ordinary user. They generate a random password on first setup and keep it on later runs.
 
 ```sh
 umask 077
 test -e dashboard.secret || openssl rand -hex 32 > dashboard.secret
 chmod 600 dashboard.secret
 export DASHBOARD_SECRET_FILE="$PWD/dashboard.secret"
-./roamrun-server
 ```
 
-Already using a secret manager? Have it export `DASHBOARD_SECRET` instead and run just `./roamrun-server`. [Secret options](deployment.md#secrets)
+To see the password, run `cat "$DASHBOARD_SECRET_FILE"` in the same private terminal. Save it in your password manager. To look it up later, run `cat dashboard.secret` from the extracted folder.
 
-**4. Sign in** · Open [the local dashboard](http://127.0.0.1:38444) on the server. Use **admin** and the saved password. Select **+ → Set up a new computer** and [follow the worker guide](../docs/worker.md#enroll-a-computer).
+Already using a secret manager? Skip the file setup and have it export `DASHBOARD_SECRET`. Set only [one password source](deployment.md#secrets).
+
+**4. Start and sign in** · Allow your workers and iPhone to reach TCP **41830** on the server’s VPN address. In the same terminal, run `./roamrun-server`.
+
+Open [the local dashboard](http://127.0.0.1:38444) on the server. Sign in as `admin` with the password from step 3. Select **+ → Set up a new computer** and [follow the worker guide](../docs/worker.md#enroll-a-computer).
 
 > Keep the process running and preserve `state/`. It holds the server identity and approved computers.
 
