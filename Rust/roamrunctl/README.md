@@ -527,7 +527,7 @@ approving. The CLI alone needs `roamrunctl worker run` after enrollment.
 The profile pins the coordinator key and the worker's VPN address. No
 registration token or private key belongs in it. Obtain the whole package
 from your own authenticated dashboard. Do not edit the profile or accept one
-from an untrusted source. Keep the existing invitation flow for older builds.
+from an untrusted source. If the worker lacks display codes, download the current private installer.
 
 The explicit VPN profile option also accepts `--vpn` as an alias for
 `--zerotier`. IPv4 host routes and private or shared-space addresses work

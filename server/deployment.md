@@ -109,7 +109,7 @@ Use the split web role for external TLS termination. Keep the backend private, r
 <details>
 <summary>Source builds and development tests</summary>
 
-Build from `server/` with `cargo build --release --locked`. Copy the executable from `target/release/` and the example policy into a private folder. Use the matching release’s `workers/` there for private installers. Manual invitations work without that folder.
+Build from `server/` with `cargo build --release --locked`. Copy the executable from `target/release/` and the example policy into a private folder. Copy the matching release’s `workers/` folder beside the executable to enable private installer downloads.
 
 Run `cargo test --locked`, `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings`. Server CI also exercises disposable Compose and exports a Linux x64 image and executable. Verify the artifact digest and SHA256SUMS.
 
