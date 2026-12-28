@@ -31,11 +31,10 @@ const errors={'invalid-code':'Invalid or expired PIN. Check the worker screen.',
   'check-ports':'Use two different current wireless debugging ports. Reopen the pairing sheet if its code expired.'}
 const lost='Dashboard unavailable. Check your connection and sign in again.'
 const alert=msg=>{text('alert',msg);show('alert',!!msg)}
-let state,busy=false,reading=false,display=null,mode='ios',timer=0,stamp=0,inviteUntil=0,shownFingerprint='',owner=''
+let state,busy=false,reading=false,display=null,mode='ios',timer=0,stamp=0,owner=''
 const worker=()=>state?.computers.find(r=>r.name===$('host').value)
 const clearCode=()=>{clearTimeout(timer);text('digits','');show('digits',false);$('pin').value=''}
-function clearInvite(){resetPreview();inviteUntil=0;$('invite').value='';show('invited',false);show('choose',true);shownFingerprint='';text('copy','Copy invitation')}
-function privacy(){clearCode();if($('modal').open)$('modal').close();clearInvite()}
+function privacy(){clearCode();if($('modal').open)$('modal').close();resetPreview()}
 document.addEventListener('visibilitychange',()=>{if(document.hidden){clearCode()}else refresh()})
 window.addEventListener('pagehide',()=>{privacy();display=null})
 async function request(data){
@@ -76,7 +75,7 @@ function controls(){
  $('test').disabled=!available||h.saved!=='saved'
  $('pair').disabled=!available||!candidates.length||h.saved!=='missing'||$('lan').value!==state.device.lan
  $('pairAndroid').disabled=$('reconnect').disabled=!available||!h.adb
- for(const id of ['cancel','review','open','approve','issue'])$(id).disabled=busy
+ for(const id of ['cancel','review','open'])$(id).disabled=busy
  if(h&&owner!==h.name){
    owner=h.name
    const a=h.android
@@ -87,7 +86,7 @@ function controls(){
 }
 function route(){text('addrLabel',$('route').value==='zt'?'Android VPN address':'Android Wi-Fi address')}
 function enroll(name){
- clearInvite();$('getInstaller').open=!!name;$('legacy').open=false
+ resetPreview();$('getInstaller').open=!!name
  options('target',state.computers.filter(c=>!c.enrolled).map(c=>[c.name,label(c.name)]))
  if(name)$('target').value=name
  if($('target').value){$('modal').showModal();if(!name)$('workerPin').focus()}else alert('No computer is available for enrollment.')
@@ -103,13 +102,12 @@ function render(j){
    list.dataset.key=key
    list.replaceChildren(...rows.map(r=>{
      const row=make('div','','row'),top=make('div','','bar')
-     top.append(make('strong',label(r.name)),make('span',r.online?'Online':r.enrolled?'Offline':r.pending||r.awaitingCode?'Pending':'Not enrolled',r.online?'pill on':'pill'))
+     top.append(make('strong',label(r.name)),make('span',r.online?'Online':r.enrolled?'Offline':r.awaitingCode?'Pending':'Not enrolled',r.online?'pill on':'pill'))
      row.append(top)
      if(r.platform)row.append(make('small',[r.platform,r.arch,r.revision?.slice(0,7),r.near?'Near iPhone':'',r.adb?'ADB':''].filter(Boolean).join(' · ')))
-     const btn=make('button',r.enrolled?'Revoke':r.pending?'Review fingerprint':r.awaitingCode?'Enter PIN':'Enroll','small secondary')
+     const btn=make('button',r.enrolled?'Revoke':r.awaitingCode?'Enter PIN':'Enroll','small secondary')
      btn.onclick=()=>{
        if(r.enrolled){if(confirm('Revoke '+label(r.name)+'? Its saved phone pairings stay on that computer.'))act('revoke',{name:r.name})}
-       else if(r.pending){if(confirm('Does this match the fingerprint on '+label(r.name)+'?\n\n'+r.pending))act('approve',{name:r.name,fingerprint:r.pending})}
        else enroll(r.awaitingCode?undefined:r.name)
      }
      row.append(btn)
@@ -120,15 +118,6 @@ function render(j){
  options('host',hosts.length?hosts.map(c=>[c.name,label(c.name)+(c.online?'':' · offline')]):[['','Enroll a computer first']])
 
  if(!$('lan').value&&document.activeElement!==$('lan'))$('lan').value=j.device.lan
- if(inviteUntil){
-   const pending=rows.find(c=>c.name===$('target').value)?.pending
-   if(inviteUntil<=Date.now()){clearInvite();$('modal').close();alert('Invitation expired. Create a new one.')}
-   else{
-     shownFingerprint=pending??''
-     text('approval',pending?'Compare on the computer — '+pending:'Waiting for the worker…')
-     show('approve',!!pending)
-   }
- }
  const a=j.attempt
  if((!a||!a.active||display?.id!==a.id)&&display){clearCode();display=null}
  show('attempt',!!a||j.review)
@@ -179,10 +168,7 @@ async function act(action,extra={}){
      }
    }
    const j=await request(body)
-   if(action==='invite'){
-     inviteUntil=j.until;$('invite').value=j.invitation
-     show('choose',false);show('invited',true);show('approve',false);text('approval','Waiting for the worker…')
-   }else if(action==='open'){
+   if(action==='open'){
      const key=display.key;display.key=null;show('open',false)
      const b=j.box,secret=await aes(body.id,key,b.pub)
      const v=new Uint8Array(await crypto.subtle.decrypt(alg(body.id,bytes(b.iv)),secret,bytes(b.data)))
@@ -192,7 +178,7 @@ async function act(action,extra={}){
        timer=setTimeout(clearCode,Math.min(30000,j.until-Date.now()))
      }finally{v.fill(0)}
    }else{
-     if(action==='approve'||action==='confirm')$('modal').close()
+     if(action==='confirm')$('modal').close()
      render(j)
      if(body.host)$('attempt').scrollIntoView({block:'nearest'})
    }
@@ -280,10 +266,7 @@ $('download').onclick=async()=>{
 
 $('enroll').onclick=()=>enroll()
 $('close').onclick=()=>$('modal').close()
-$('modal').onclose=clearInvite
-$('issue').onclick=()=>act('invite',{name:$('target').value})
-$('approve').onclick=()=>act('approve',{name:$('target').value,fingerprint:shownFingerprint})
-$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('invite').value);text('copy','Copied')}catch{$('invite').select()}}
+$('modal').onclose=resetPreview
 $('host').onchange=controls
 $('route').onchange=()=>{route();$('address').value='';clearCode();controls()}
 $('lan').oninput=controls

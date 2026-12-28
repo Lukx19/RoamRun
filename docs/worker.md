@@ -39,7 +39,7 @@ The Rust worker starts at login. No Node.js is needed. Keep the ZIP private and 
 <summary>Expired PIN, older workers and installation checks</summary>
 
 - Reopen the installer for a fresh PIN. Keep it private. The phone pairing code is separate.
-- Older worker? Choose **+ → Set up a new computer → Use a manual invitation**. Copy the invitation, paste locally, compare fingerprints and approve.
+- No PIN or QR? Download a fresh private installer for this computer and extract the whole ZIP. Keep `roamrun.json` beside the launcher.
 - Windows installs to `%LOCALAPPDATA%\\RoamRun Worker\\roamrunctl.exe`. Mac installs to `~/Library/Application Support/RoamRun Worker/roamrunctl`.
 - Community builds lack publisher signing and notarization. Respect OS prompts and managed script policies.
 

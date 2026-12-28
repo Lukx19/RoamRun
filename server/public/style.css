@@ -31,7 +31,7 @@ aside .help{margin:18px 6px 8px}
 a{color:var(--link);margin:6px;text-decoration:none}
 a:hover{text-decoration:underline}
 svg{width:24px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
-button,input,textarea,select{font:inherit;border:1px solid var(--rule);border-radius:10px;padding:9px 13px;min-width:0;max-width:100%;color:inherit}
+button,input,select{font:inherit;border:1px solid var(--rule);border-radius:10px;padding:9px 13px;min-width:0;max-width:100%;color:inherit}
 button{color:white;background:var(--accent);font-weight:550;cursor:pointer;min-height:40px;border-color:transparent;border-radius:22px}
 button:disabled{opacity:.55;cursor:default}
 button:hover:enabled{filter:brightness(.93)}
@@ -64,9 +64,8 @@ button:hover:enabled{filter:brightness(.93)}
 #digits{font-size:34px;letter-spacing:.15em;font-variant-numeric:tabular-nums;margin:10px 0}
 label,summary{display:block;font-size:14px;font-weight:550;margin:16px 0 5px}
 summary{display:list-item;cursor:pointer;font-size:16px;padding:14px 0;border-top:1px solid var(--rule)}
-input,textarea,select{display:block;width:100%;font-size:16px;background:var(--paper);margin-top:5px;font-weight:400}
+input,select{display:block;width:100%;font-size:16px;background:var(--paper);margin-top:5px;font-weight:400}
 .picker{margin:0;max-width:100%}
-textarea{font:13px monospace;resize:none;height:96px;margin-bottom:12px}
 .wide{width:100%;margin-top:12px}
 .divider{margin:20px 0;border-top:1px solid var(--rule)}
 dialog{background:var(--paper);width:min(94vw,480px);color:inherit;padding:22px;border-radius:22px;border:1px solid var(--rule);max-height:92dvh}
@@ -92,4 +91,3 @@ dialog::backdrop{background:#10122475;backdrop-filter:blur(6px)}
 #preview{padding:20px 2px 4px}
 #workerFingerprint{display:block;background:var(--soft);border-radius:10px;padding:12px;font-size:17px;text-align:center;overflow-wrap:anywhere}
 #enrollError{color:light-dark(#a3330d,#ffa487);font-size:14px}
-#legacy summary{font-size:14px;font-weight:500;color:var(--link)}

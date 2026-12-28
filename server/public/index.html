@@ -173,10 +173,6 @@
 </select></label>
 <button id="download" class="wide">Download private installer</button>
 <p id="installHelp" class="help"></p>
-<details id="legacy"><summary>Use a manual invitation</summary>
-<p class="help">For an older worker that asks you to paste an invitation.</p>
-<button id="issue" class="secondary wide">Create invitation</button>
-</details>
 </details>
 </div>
 <div id="preview" hidden>
@@ -187,14 +183,6 @@
 <p id="workerExpiry" class="help"></p>
 <button class="wide" id="confirmWorker">Approve computer</button>
 <button class="wide secondary" id="back">Use another PIN</button>
-</div>
-<div id="invited" hidden>
-<p>Paste this private invitation into the worker’s enrollment prompt within five minutes. It works only from the selected computer.</p>
-<textarea id="invite" readonly aria-label="Invitation" spellcheck="false">
-</textarea>
-<button id="copy" class="secondary">Copy invitation</button>
-<p id="approval">Waiting for the worker…</p>
-<button id="approve" hidden>Fingerprint matches · Approve</button>
 </div>
 </dialog>
 </body>
