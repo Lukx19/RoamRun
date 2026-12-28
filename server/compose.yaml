@@ -1,0 +1,50 @@
+name: roamrun
+x-server: &server
+  image: ${RR_IMAGE:-roamrun-server:local}
+  build: .
+  pull_policy: never
+  restart: unless-stopped
+  user: "1000:1000"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  pids_limit: 48
+  mem_limit: 128m
+services:
+  coordinator:
+    <<: *server
+    command: [coordinator]
+    environment:
+      WORKER_BIND: "0.0.0.0"
+    ports:
+      - "${ZEROTIER_IP:?Set the host ZeroTier IPv4}:41830:41830/tcp"
+    networks: [workers]
+    volumes:
+      - state:/state
+      - control:/control
+      - ./policy.json:/run/rr/policy.json:ro
+  dashboard:
+    <<: *server
+    command: [web]
+    depends_on:
+      coordinator:
+        condition: service_healthy
+    networks: [web]
+    environment:
+      ORIGIN: "${ORIGIN:-http://127.0.0.1:38444}"
+      AUTH_MODE: "${AUTH_MODE:-basic}"
+      TRUSTED_PROXY: "${TRUSTED_PROXY:-}"
+    secrets: [dashboard]
+    ports:
+      - "127.0.0.1:38444:38444/tcp"
+    volumes:
+      - control:/control:ro
+networks:
+  workers: {}
+  web: {}
+secrets:
+  dashboard:
+    file: ./dashboard.secret
+volumes:
+  state: {}
+  control: {}

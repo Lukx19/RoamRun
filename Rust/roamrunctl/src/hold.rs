@@ -150,21 +150,45 @@ pub fn offer(advert: &str) -> Result<String, String> {
     lines::offer(&line).map(|_| line).map_err(|why| format!("this machine's own offer doesn't read as one ({why})"))
 }
 
-pub fn run(with: &str, name: Option<String>, sealed: bool) -> Result<String, String> {
-    let status = tailscale::status()?;
-    let own: Ipv4Addr = status.this.ips.iter().find_map(|a| a.parse().ok()).ok_or("this machine has no IPv4 address on the tailnet")?;
-    let me = short(&status.this.dns_name).to_string();
-    let other = tailscale::known(&status, with)?;
+pub fn run(with: &str, name: Option<String>, sealed: bool, network: crate::zerotier::Options) -> Result<String, String> {
+    let zt = network.load(crate::zerotier::Role::Host)?;
+    let (own, dns, other) = match &zt {
+        Some(z) => (z.own().ip, z.own().name.clone(), z.peer(with)?),
+        None => {
+            let status = tailscale::status()?;
+            let own: Ipv4Addr = status.this.ips.iter().find_map(|a| a.parse().ok()).ok_or("this machine has no IPv4 address on the tailnet")?;
+            let other = tailscale::known(&status, with)?;
+            (own, status.this.dns_name, other)
+        }
+    };
+    let me = short(&dns).to_string();
     if let Some(name) = &name { device::free(name)?; }
     // Before the device is asked anything: a pairing made and then not kept would leave it paired with nothing here.
     let passphrase = if sealed { Some(secret::passphrase("the pairing", true)?) } else { None };
     let host = host_id()?;
-    let shown = lines::announced_name(&status.this.dns_name).ok_or("this machine's Tailscale name can't be shown on a device: rename it there")?;
+    let shown = lines::announced_name(&dns).ok_or("this machine's Tailscale name can't be shown on a device: rename it there")?;
+    if let Some(z) = zt.as_ref().filter(|z| z.relay().is_some()) {
+        // Outbound only. An unavailable rendezvous must never fall back to
+        // binding either of the legacy pairing ports on this computer.
+        note!("Waiting for the discovery computer through the private rendezvous.");
+        let mut link = crate::rendezvous::control(z, true)?;
+        z.secure(&mut link)?;
+        if link.read(LINE)? != "offer?" { return Err("expected an introduction".into()) }
+        link.send("device?")?;
+        let said = link.read(LINE)?;
+        let line = said.strip_prefix("device ").ok_or("expected device metadata")?;
+        return paired(link, with, &me, own, other.ip, line, name, passphrase.as_deref(), &host, &shown, Some(z))
+            .map_err(|why| match why { Stopped::Again(s) | Stopped::For(s) => s });
+    }
     let listener = TcpListener::bind((own, wire::PORT)).map_err(|e| if e.kind() == std::io::ErrorKind::AddrInUse {
         "something on this machine already waits for a pairing (RoamRun's app, or another roamrunctl): end that first".to_string()
     } else { format!("can't listen on {own}: {e}") })?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    note!("Waiting for {with}, 10 minutes at most; only it is answered.\n  Where {with} is a machine on the device's Wi‑Fi, there:  roamrunctl pair introduce --host {me} --to <the device's Tailscale name>\n    (a Mac with RoamRun:  roamrun pair introduce --host {me} --to <device>)\n  Where {with} is the device itself, on it:  the RoamRun Introducer app, far Mac “{me}”, Introduce");
+    if zt.is_some() {
+        note!("Waiting up to 10 minutes for the signed ZeroTier introduction from {with}. The code will appear only here.");
+    } else {
+        note!("Waiting for {with}, 10 minutes at most; only it is answered.\n  Where {with} is a machine on the device's Wi‑Fi, there:  roamrunctl pair introduce --host {me} --to <the device's Tailscale name>\n    (a Mac with RoamRun:  roamrun pair introduce --host {me} --to <device>)\n  Where {with} is the device itself, on it:  the RoamRun Introducer app, far Mac “{me}”, Introduce");
+    }
     let mut until = Instant::now() + CONNECT;
     let mut tried = 0;
     let mut failed = 0;
@@ -177,12 +201,16 @@ pub fn run(with: &str, name: Option<String>, sealed: bool) -> Result<String, Str
         };
         // Whoever connects is held to being the machine named, by address and by Tailscale's own id for it.
         if from.ip() != std::net::IpAddr::V4(other.ip) { note!("Turned away a connection from {}: it isn't {with}.", from.ip()); continue }
-        if !tailscale::status().and_then(|now| tailscale::known(&now, with)).is_ok_and(|now| now.is(&other)) {
+        if zt.is_none() && !tailscale::status().and_then(|now| tailscale::known(&now, with)).is_ok_and(|now| now.is(&other)) {
             note!("Turned away a connection: Tailscale couldn't say just then that it is {with}.");
             continue;
         }
         stream.set_nonblocking(false).map_err(|e| e.to_string())?;
         let Some(mut link) = Wire::over(stream) else { continue };
+        if let Some(z) = &zt {
+            z.check()?;
+            if z.secure(&mut link).is_err() { note!("Rejected unauthenticated introduction."); continue }
+        }
         let first = link.read(LINE);
         if first.as_deref() != Ok("offer?") {
             // What only a Mac does (standing in for a device that is picked): said, and waited on again.
@@ -192,9 +220,9 @@ pub fn run(with: &str, name: Option<String>, sealed: bool) -> Result<String, Str
         if link.send("device?").is_err() { continue }
         let Ok(said) = link.read(LINE) else { continue };
         let Some(line) = said.strip_prefix("device ") else { continue };
-        match paired(link, with, &me, own, other.ip, line, name.clone(), passphrase.as_deref(), &host, &shown) {
+        match paired(link, with, &me, own, other.ip, line, name.clone(), passphrase.as_deref(), &host, &shown, zt.as_ref()) {
             Ok(said) => return Ok(said),
-            Err(Stopped::Again(why)) if tried + 1 < TRIES => {
+            Err(Stopped::Again(why)) if zt.is_none() && tried + 1 < TRIES => {
                 tried += 1;
                 until = Instant::now() + CONNECT;
                 note!("{why}\nStill waiting for {with}: run its command again (10 minutes at most).");
@@ -205,36 +233,56 @@ pub fn run(with: &str, name: Option<String>, sealed: bool) -> Result<String, Str
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paired(mut link: Wire, with: &str, me: &str, own: Ipv4Addr, only: Ipv4Addr, line: &str, name: Option<String>, passphrase: Option<&str>, host: &str, shown: &str) -> Result<String, Stopped> {
+fn paired(mut link: Wire, with: &str, me: &str, own: Ipv4Addr, only: Ipv4Addr, line: &str, name: Option<String>, passphrase: Option<&str>, host: &str, shown: &str, zt: Option<&crate::zerotier::Route>) -> Result<String, Stopped> {
     let refuse = |link: &mut Wire, how: &str, why: String| -> Result<String, Stopped> { let _ = link.send(&format!("result failed {how}")); Err(Stopped::For(why)) };
     let Ok(sent) = lines::device(line) else { return refuse(&mut link, "failed", format!("{with} sent something that isn't a device")) };
-    // The device is the one Tailscale has under that name on this machine's tailnet, not an address that was sent.
+    // Resolve only against local policy. Never take a device IP from the introducer.
     let asked = device_named(&sent.peer, with);
-    let there = match tailscale::status().and_then(|now| tailscale::known(&now, asked)) {
-        Ok(there) => there,
-        Err(why) => return refuse(&mut link, "failed", format!("the device {with} names ({asked}) isn't on this machine's tailnet: {why}")),
+    let there = match zt {
+        Some(z) => z.check().and_then(|()| z.device(&sent.peer)).map_err(Stopped::For)?,
+        None => match tailscale::status().and_then(|now| tailscale::known(&now, asked)) {
+            Ok(there) => there,
+            Err(why) => return refuse(&mut link, "failed", format!("the device {with} names ({asked}) isn't on this machine's tailnet: {why}")),
+        },
     };
     // The app sends the name its owner gave the device; a file here is named as Tailscale names it.
     let name = name.unwrap_or_else(|| if sent.peer == ITSELF { filed(short(&there.dns)) } else { filed(&sent.name) });
     // "exists" where the name is taken; a name that can't be one here isn't that.
     if let Err(why) = device::free(&name) { return refuse(&mut link, if why.contains("saved here already") { "exists" } else { "failed" }, why); }
-    let socket = TcpListener::bind((own, 0)).map_err(|e| Stopped::For(format!("can't listen on {own}: {e}")))?;
-    let port = socket.local_addr().map(|at| at.port()).unwrap_or(0);
-    let (pairing, advert) = match Pairing::listen_on(shown, MODEL, host, socket, &only.to_string()) {
+    let via_relay = zt.filter(|z| z.relay().is_some());
+    let transport = match via_relay {
+        Some(z) => {
+            let socket = crate::rendezvous::outbound(z).map_err(Stopped::For)?;
+            Pairing::from_outbound(shown, MODEL, host, socket)
+        }
+        None => {
+            let socket = TcpListener::bind((own, 0)).map_err(|e| Stopped::For(format!("can't listen on {own}: {e}")))?;
+            Pairing::listen_on(shown, MODEL, host, socket, &only.to_string())
+        }
+    };
+    let (pairing, advert) = match transport {
         Ok(listening) => listening,
         Err(why) => return refuse(&mut link, "failed", format!("couldn't listen for the device: {why}")),
     };
     let offer = match offer(&advert) { Ok(offer) => offer, Err(why) => return refuse(&mut link, "failed", why) };
     let attempt = uuid().map_err(Stopped::For)?;
     link.send(&format!("offer {offer}")).and_then(|()| link.send(&format!("attempt {attempt}"))).map_err(Stopped::For)?;
-    note!("{with} has this machine's offer, and carries the device's connection to TCP port {port} here (another each time: {with} has to be let in on it, and may try it once first). On the device: Settings › Privacy & Security › Developer Mode › “{shown}”, and type the code that shows here (and there). It is given 5 minutes there.");
+    if via_relay.is_some() {
+        note!("{with} has the discovery offer. Both computers connected outbound.");
+    } else {
+        note!("{with} carries the pairing connection to TCP port {} here.", lines::offer(&offer).map_err(Stopped::For)?.port);
+    }
+    note!("On the device choose Settings › Privacy & Security › Developer Mode › “{shown}”. Enter the code shown here.");
     let pairing = Arc::new(pairing);
     let (told, waits) = waiting(&pairing);
     let until = Instant::now() + PAIRING;
     let answer = loop {
         match told.recv_timeout(Duration::from_millis(200)) {
             // The code: shown here, and sent to where the device is.
-            Ok(Told::Code(digits)) => { note!("Code: {digits}"); let _ = link.send(&format!("code {digits}")); }
+            Ok(Told::Code(digits)) => {
+                if !crate::worker::display(&digits) { note!("Code: {digits}"); }
+                if zt.is_none() { let _ = link.send(&format!("code {digits}")); }
+            }
             Ok(Told::Line(line)) => { note!("Pairing: {line}"); continue }
             Ok(Told::Answer(answer)) => break Ok(answer),
             Err(_) => {}
@@ -261,7 +309,8 @@ fn paired(mut link: Wire, with: &str, me: &str, own: Ipv4Addr, only: Ipv4Addr, l
     };
     let Some(key) = made["pairing"].as_str() else { return refuse(&mut link, "failed", "the pairing came without its key".into()) };
     // Tried before it is kept, over the tailnet as it will be used: one that doesn't open the device isn't kept.
-    note!("The device paired. Trying it over the tailnet before it is kept: leave this running.");
+    if let Some(z) = zt { z.check().map_err(Stopped::For)?; }
+    note!("The device paired. Checking the direct connection before saving it: leave this running.");
     match device::keep(&name, there.ip, sent.port, key, passphrase) {
         Ok(kept) => {
             let _ = link.send("result done on");
@@ -273,13 +322,19 @@ fn paired(mut link: Wire, with: &str, me: &str, own: Ipv4Addr, only: Ipv4Addr, l
 
 /// `roamrunctl pair control --to <device>`: a device on this machine's own Wi‑Fi, paired here and now. This
 /// machine announces itself there, the device is picked on its own screen, and the code shows here.
-pub fn here(to: &str, name: Option<String>, sealed: bool) -> Result<String, String> {
-    let status = tailscale::status()?;
-    let device = tailscale::peer(&status, to)?;
-    let me = short(&status.this.dns_name).to_string();
+pub fn here(to: &str, name: Option<String>, sealed: bool, network: crate::zerotier::Options) -> Result<String, String> {
+    let zt = network.load(crate::zerotier::Role::Local)?;
+    let (device, dns) = match &zt {
+        Some(z) => (z.device(to)?, z.own().name.clone()),
+        None => {
+            let status = tailscale::status()?;
+            (tailscale::peer(&status, to)?, status.this.dns_name)
+        }
+    };
+    let me = short(&dns).to_string();
     // The device finds this machine by what is announced on the Wi‑Fi both are on, and is known there by its address.
     let lan = device.lan.ok_or_else(|| format!("Tailscale doesn't reach {} directly on a network this machine is on (relayed, or over IPv6): to pair here the device has to be on this machine's Wi‑Fi. From elsewhere: roamrunctl pair control --with <a machine on its Wi‑Fi>", device.dns))?;
-    let local = match crate::lan_ip(lan, None) {
+    let local = match crate::lan_ip(lan, zt.as_ref().map(|z| z.lan()).transpose()?) {
         Ok((local, _)) => local,
         Err(_) => return Err(format!("this machine has no address on {}'s network: to pair here it has to be on the device's Wi‑Fi. From elsewhere: roamrunctl pair control --with <a machine on its Wi‑Fi>", device.dns)),
     };
@@ -288,7 +343,7 @@ pub fn here(to: &str, name: Option<String>, sealed: bool) -> Result<String, Stri
     // Before the device is asked anything: a pairing made and then not kept would leave it paired with nothing here.
     let passphrase = if sealed { Some(secret::passphrase("the pairing", true)?) } else { None };
     let host = host_id()?;
-    let shown = lines::announced_name(&status.this.dns_name).ok_or("this machine's Tailscale name can't be shown on a device: rename it there")?;
+    let shown = lines::announced_name(&dns).ok_or("this machine's Tailscale name can't be shown on a device: rename it there")?;
     let socket = TcpListener::bind((local, 0)).map_err(|e| format!("can't listen on {local}: {e}"))?;
     let (pairing, advert) = Pairing::listen_on(&shown, MODEL, &host, socket, &lan.to_string()).map_err(|why| format!("couldn't listen for the device: {why}"))?;
     let read = lines::offer(&offer(&advert)?)?;
@@ -336,7 +391,8 @@ pub fn here(to: &str, name: Option<String>, sealed: bool) -> Result<String, Stri
     let made = device::said(answer).map_err(|why| format!("the device didn't pair ({why}): nothing was kept. If “{shown}” is in the device's list all the same, remove it there. Run this again"))?;
     let key = made["pairing"].as_str().ok_or("the pairing came without its key")?;
     // Tried before it is kept, over the tailnet as it will be used.
-    say("The device paired. Trying it over the tailnet before it is kept: leave this running.");
+    if let Some(z) = zt { z.check()?; }
+    say("The device paired. Checking the direct connection before saving it: leave this running.");
     match device::keep(&name, device.ip, 49152, key, passphrase.as_deref()) {
         Ok(kept) => Ok(format!("Paired with {} as “{shown}”, and it connects. {kept}\nTo withdraw it: `roamrunctl devices remove {name}`, and remove “{shown}” on the device, in that list.", device.dns)),
         Err(why) => Err(format!("paired, but not kept here ({why}): remove “{shown}” on the device, in that list, and run this again (this machine is {me})")),

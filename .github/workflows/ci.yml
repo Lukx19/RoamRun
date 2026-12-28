@@ -103,6 +103,9 @@ jobs:
         run: |
           rustup component add clippy
           cargo clippy --locked --all-targets -- -D warnings
+      - name: Lint the device library including its own tests on Linux
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: cargo clippy --locked --manifest-path ../RoamRunDevice/Cargo.toml --target-dir target --all-targets -- -D warnings
       - name: The archive a release carries
         run: |
           version=$(sed -n '/CFBundleShortVersionString/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' ../../Info.plist)
@@ -156,7 +159,7 @@ jobs:
       - name: The licenses the app carries are those of the crates it is built from
         run: |
           make licenses
-          git diff --exit-code THIRD-PARTY-LICENSES.txt Rust/roamrunctl/THIRD-PARTY-LICENSES.txt
+          git diff --exit-code THIRD-PARTY-LICENSES.txt Rust/roamrunctl/THIRD-PARTY-LICENSES.txt server/THIRD-PARTY-LICENSES.txt
       - name: Build the app bundle
         run: |
           make app

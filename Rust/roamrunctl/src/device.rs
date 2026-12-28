@@ -314,7 +314,7 @@ fn open(saved: &Saved) -> Result<Device, String> {
             Err(why) => { first.get_or_insert(why); }
         }
     }
-    Err(first.unwrap_or_else(|| format!("{} ({}) doesn't answer: is it on Wi‑Fi, unlocked once since it started, and connected in Tailscale? (on cellular alone it refuses) If it restarted since it was saved, its pairing port may have moved out of reach: pair again", saved.name, saved.ip)))
+    Err(first.unwrap_or_else(|| format!("{} ({}) doesn't answer: is it on Wi‑Fi, unlocked once since it started, and connected to the private network? (on cellular alone it refuses) If it restarted since it was saved, its pairing port may have moved out of reach: pair again", saved.name, saved.ip)))
 }
 
 /// In what is said where the machine that keeps a key didn't sign.
@@ -733,7 +733,7 @@ pub fn run(command: Command) -> i32 {
             let list = |held: crate::sign::Held| serde_json::to_string(&told.iter().filter(|saved| held(&saved.name)).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into());
             crate::sign::serve(&machine, keys, &list, &held)
         }),
-        Command::Pair { .. } => unreachable!("handled by main"),
+        Command::Pair { .. } | Command::Worker { .. } => unreachable!("handled by main"),
     };
     match done {
         Ok(text) => { let _ = writeln!(std::io::stdout(), "{text}"); 0 }
@@ -749,6 +749,20 @@ pub fn stub(name: &str, port: u16) {
 #[cfg(test)]
 pub fn unstub(name: &str) {
     std::fs::remove_file(folder().unwrap().join(format!("{name}.json"))).unwrap();
+}
+
+/// Only inspect the configured alias. Never list or contact other devices.
+pub(crate) fn dashboard_record(name: &str, ip: std::net::Ipv4Addr, connect: bool) -> &'static str {
+    let (path, sealed) = match kept(name) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return "missing",
+        _ => return "blocked",
+    };
+    if sealed { return "locked" }
+    let Ok((saved, _)) = read(name, &path, false) else { return "blocked" };
+    if saved.signer.is_some() || saved.ip != ip.to_string() { return "conflict" }
+    if !connect { return "saved" }
+    if open(&saved).is_ok() { "connected" } else { "unreachable" }
 }
 
 #[cfg(test)]

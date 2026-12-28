@@ -1,0 +1,81 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {once} from 'node:events'
+import {mkdtempSync,rmSync,readFileSync,mkdirSync,writeFileSync} from 'node:fs'
+import {join,resolve} from 'node:path'
+import {spawn} from 'node:child_process'
+import {setTimeout as delay} from 'node:timers/promises'
+import {tmpdir} from 'node:os'
+import {createSocket} from 'node:dgram'
+import {connect} from 'node:net'
+import {createPublicKey} from 'node:crypto'
+import {server,boxKey,id,hash} from './fixtures.mjs'
+const wait=async(fn,msg)=>{
+ for(let n=0;n<150;n++){if(fn())return;await delay(100)}
+ throw Error(msg)
+}
+const joinB=(...args)=>Buffer.concat(args.map(b=>Buffer.from(b)))
+const u16=n=>Buffer.from([n>>8,n&255])
+const name=s=>joinB(...s.split('.').map(label=>joinB([label.length],label)),[0])
+const rr=(owner,kind,data)=>joinB(name(owner),u16(kind),u16(kind===12?1:32769),[0,0,0,12],u16(data.length),data)
+function advert(){
+ const service='_remotepairing._tcp.local',id='6B29FC40-CA47-4067-B31D-00DD010662DA'
+ const title=id+'.'+service,alias='fixture.local'
+ const fields=['identifier='+id,'authTag=dGFn','flags=1','ver=24','minVer=17']
+ return joinB([0,0,132,0,0,0,0,4,0,0,0,0],rr(service,12,name(title)),rr(title,33,joinB([0,0,0,0],u16(49152),name(alias))),
+ rr(title,16,joinB(...fields.map(f=>joinB([f.length],f)))),rr(alias,1,[192,168,22,3]))
+}
+test('real workers and synthetic Apple callback on isolated interfaces',{timeout:50000},async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'rr-apple-'))
+ t.after(()=>rmSync(dir,{recursive:true,force:true}))
+ const binary=resolve(process.env.RR_WORKER)
+ const policy={host:{name:'desk',ip:'10.77.0.2'},introducer:{name:'near',ip:'10.77.0.5'},relay:{name:'hub',ip:'10.77.0.1',interface:'coordinator'},device:{name:'phone',ip:'10.77.0.4',lan:'192.168.22.3'}}
+ const c=await server(t,policy,dir)
+ const owner=()=>c.owner({action:'status'})
+ async function enroll(machine,name){
+    const env={PATH:'/usr/bin:/bin',HOME:join(dir,name),XDG_CONFIG_HOME:join(dir,name,'.config'),TERM:'xterm'}
+    mkdirSync(env.HOME)
+    const run=(...args)=>spawn('/usr/bin/nsenter',['-t',machine,'-n','--',...args],{env,stdio:['pipe','pipe','pipe']})
+    const invite=c.owner({action:'invite',name}).invitation
+    const setup=run('/usr/bin/script','-qec',binary+' worker enroll','/dev/null')
+    t.after(()=>setup.kill())
+    let sent=false
+    setup.stdout.on('data',d=>{
+      if(!sent&&d.toString().includes('invitation')){sent=true;setTimeout(()=>setup.stdin.write(invite+'\n'),200)}
+    })
+    const computer=()=>owner().computers.find(x=>x.name===name)
+    await wait(()=>computer().pending,'no enrollment received')
+    c.owner({action:'approve',name,fingerprint:computer().pending})
+    assert.equal((await once(setup,'exit'))[0],0)
+    const p=run(binary,'worker','run')
+    t.after(()=>p.kill())
+    await wait(()=>computer().online&&computer().saved==='missing','worker did not check in')
+ }
+ await Promise.all([enroll(process.env.MACHINE,'desk'),enroll(process.env.NEAR,'near')])
+ assert.deepEqual(owner().computers.map(x=>x.near),[false,true])
+ const sock=createSocket({type:'udp4',reuseAddr:true})
+ sock.bind(5353,'0.0.0.0');await once(sock,'listening')
+ sock.setMulticastInterface('192.168.22.3')
+ sock.addMembership('224.0.0.251','192.168.22.3');sock.setMulticastTTL(255)
+ const repeat=setInterval(()=>sock.send(advert(),5353,'224.0.0.251'),300)
+ t.after(()=>{clearInterval(repeat);sock.close()})
+ let discovered=false
+ sock.on('message',(packet,info)=>{
+   if(info.address==='192.168.22.2'&&packet.includes('_remotepairing-pairable-host')&&packet.includes(Buffer.from([10,77,0,1]))&&packet.includes(u16(41830)))discovered=true
+ })
+ const key=boxKey(),job=id()
+ c.owner({action:'pair',id:job,host:'desk',near:'auto',wrap:key.wrap,claim:hash('tab')})
+ await wait(()=>owner().attempt.phase==='ready'||!owner().attempt.active,'missing ready event')
+ assert.equal(owner().attempt.phase,'ready')
+ await wait(()=>discovered,'no matching Wi-Fi announcement')
+ const phone=connect({host:policy.relay.ip,port:41830,localAddress:policy.device.ip})
+ phone.on('error',()=>{})
+ t.after(()=>phone.destroy());await once(phone,'connect')
+ function frame(obj){const body=JSON.stringify({message:{plain:{_0:obj}}});return joinB('RPPairing',u16(body.length),body)}
+ phone.write(joinB(frame({request:{_0:{handshake:{_0:{hostOptions:{attemptPairVerify:false}}}}}}),frame({event:{_0:{pairingData:{_0:{data:'BgEBAAEA'}}}}})))
+ await wait(()=>owner().attempt.code,'no sealed callback')
+ const sealed=c.owner({action:'open',id:job,secret:'tab'})
+ assert(/^[0-9]{6}$/.test(key.open(sealed.box,job)))
+ c.owner({action:'cancel',id:job})
+ assert(owner().review)
+})

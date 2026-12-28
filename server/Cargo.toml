@@ -1,0 +1,24 @@
+[package]
+name = "roamrun-server"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+ed25519-dalek = { version = "2.2", features = ["pem", "rand_core"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+tokio = { version = "1", features = ["rt", "net", "time", "macros", "io-util", "sync"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true

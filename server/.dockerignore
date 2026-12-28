@@ -1,0 +1,11 @@
+*
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/*.rs
+!public/
+!public/app.js
+!public/index.html
+!public/style.css
+!THIRD-PARTY-LICENSES.txt
+!policy.example.json
