@@ -51,7 +51,8 @@ import Testing
     "docs/install.md",
     "docs/install.ja.md",
     "docs/troubleshooting.md",
-    "docs/troubleshooting.ja.md"
+    "docs/troubleshooting.ja.md",
+    "docs/worker.md"
 ])
 func everyDocumentedCommandParses(_ doc: String) throws {
     let root = URL(fileURLWithPath: #filePath)
@@ -105,7 +106,12 @@ func everyDocumentedCommandParses(_ doc: String) throws {
             guard let command = words.first else { continue }
             #expect(CLI.commands.contains(command), "\(doc): roamrun \(m.1)")
             checked += 1
-            if command == "init" {
+            if command == "worker" {
+                // clap in the bundled Rust executable owns these arguments.
+                let commands = [["worker", "code", "--profile", "./roamrun.json"],
+                                ["worker", "run"], ["worker", "leave"]]
+                #expect(commands.contains(words), "\(doc): roamrun \(m.1)")
+            } else if command == "init" {
                 let known: Set = [
                     "--client",
                     "--output-dir",
@@ -135,5 +141,9 @@ func everyDocumentedCommandParses(_ doc: String) throws {
         }
     }
     // The extraction itself still finds them; roamrunctl's skill shows few of `roamrun`'s own.
+    if doc == "docs/worker.md" {
+        #expect(checked >= 3)
+        return
+    }
     #expect(checked > (doc.hasPrefix("docs/") || doc.contains("roamrunctl") ? 5 : 15))
 }

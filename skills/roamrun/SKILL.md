@@ -13,6 +13,11 @@ launch and debug it however you normally would — your usual steps or another
 skill for `xcodebuild` / `devicectl` / `lldb` — with the UDID from `roamrun`.
 `roamrun run` is there for when you have nothing else.
 
+In the dashboard fork, the Mac menu’s **Dashboard Worker…** and the
+`worker` CLI subcommand use one registration. Run only one at a time.
+The owner should review the PIN and fingerprint locally. Keep profiles,
+PINs and QR images out of transcripts.
+
 ## 1. Check it's installed
 
 ```sh

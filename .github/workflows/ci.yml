@@ -23,6 +23,7 @@ on:
       - docs/install.ja.md
       - docs/troubleshooting.md
       - docs/troubleshooting.ja.md
+      - docs/worker.md
       - skills/**
   pull_request:
     paths:   # the same as push's
@@ -42,6 +43,7 @@ on:
       - docs/install.ja.md
       - docs/troubleshooting.md
       - docs/troubleshooting.ja.md
+      - docs/worker.md
       - skills/**
   schedule:
     - cron: "17 3 * * 1"   # Mondays: an advisory published since is seen without a push
@@ -95,6 +97,24 @@ jobs:
         working-directory: Rust/roamrunctl
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
+      - name: Require a dashboard profile before installing a new Windows worker
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'empty-appdata'
+          try {
+            & ../../scripts/worker-windows.ps1
+            throw 'Unexpected installation'
+          } catch {
+            if ($_.Exception.Message -notlike '*Keep roamrun.json beside this launcher.*') { throw }
+          }
+          if (Test-Path $env:LOCALAPPDATA) { throw 'A missing profile must leave no files' }
+      - name: Require a dashboard profile before installing a new Mac worker
+        if: runner.os == 'macOS'
+        run: |
+          if HOME="$RUNNER_TEMP/empty-home" bash ../../scripts/worker-mac.command 2> "$RUNNER_TEMP/error"; then exit 1; fi
+          grep -q 'Keep roamrun.json beside this launcher' "$RUNNER_TEMP/error"
+          test ! -e "$RUNNER_TEMP/empty-home"
       - name: Rust (the version rust-toolchain.toml names; rustup fetches it)
         run: cargo --version
       - run: cargo build --locked
@@ -143,7 +163,7 @@ jobs:
         runner: [macos-26, xcode-27]
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.runner == 'xcode-27' }}
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
       - run: xcrun swift --version

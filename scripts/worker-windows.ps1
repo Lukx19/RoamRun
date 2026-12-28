@@ -4,6 +4,11 @@ $app = Join-Path $env:LOCALAPPDATA 'RoamRun Worker'
 $exe = Join-Path $app 'roamrunctl.exe'
 $state = Join-Path $env:LOCALAPPDATA 'roamrunctl\worker'
 $source = Join-Path $PSScriptRoot 'roamrunctl.exe'
+$registration = Join-Path $state 'server.json'
+$profileFile = Join-Path $PSScriptRoot 'roamrun.json'
+if (!(Test-Path -LiteralPath $registration -PathType Leaf) -and !(Test-Path -LiteralPath $profileFile -PathType Leaf)) {
+    throw "Download and extract your computer's private ZIP from the dashboard. Keep roamrun.json beside this launcher."
+}
 $startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'RoamRun Worker.lnk'
 foreach ($dir in @($app,$state)) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -18,13 +23,8 @@ if (Test-Path -LiteralPath $exe) {
     }
 }
 Copy-Item -LiteralPath $source -Destination $exe -Force
-if (!(Test-Path -LiteralPath (Join-Path $state 'server.json'))) {
-    $profileFile = Join-Path $PSScriptRoot 'roamrun.json'
-    if (Test-Path -LiteralPath $profileFile -PathType Leaf) {
-        & $exe worker code --profile $profileFile
-    } else {
-        & $exe worker enroll
-    }
+if (!(Test-Path -LiteralPath $registration -PathType Leaf)) {
+    & $exe worker code --profile $profileFile
     if ($LASTEXITCODE -ne 0) { throw 'Enrollment was not completed.' }
 }
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut($startup)

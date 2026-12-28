@@ -44,6 +44,10 @@ struct MenuBarView: View {
                 NSApp.activate(ignoringOtherApps: true)
             }
         }
+        Button("Dashboard Worker…") {
+            openWindow(id: "dashboard-worker")
+            NSApp.activate(ignoringOtherApps: true)
+        }
         Button("Open RoamRun") {
             openMain()
         }

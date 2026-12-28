@@ -129,6 +129,11 @@ struct RoamRunApp: App {
         }
         .defaultSize(width: 860, height: 620)
 
+        Window("Dashboard Worker", id: "dashboard-worker") {
+            DashboardWorkerView()
+        }
+        .windowResizability(.contentSize)
+
         Window("Check for Updates", id: "updates") {
             UpdateWindowView()
         }
@@ -176,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Self.openWindowIfLaunchWants()
         if Snapshot.path == nil {
             UpdateChecker.shared.start()
+            DashboardWorker.shared.resumeIfEnabled()
         }
         DistributedNotificationCenter.default()
             .addObserver(forName: Self.showNotification, object: nil, queue: .main) { _ in

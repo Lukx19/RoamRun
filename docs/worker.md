@@ -17,30 +17,28 @@ Workers connect out. They need no new inbound TCP port. If you already have a da
 
 ## Enroll a computer
 
-| Dashboard status | Next step |
-| --- | --- |
-| **Online** | Select the computer |
-| **Offline** | Check its VPN and start the worker |
-| **Not enrolled** | Follow the four steps below |
+**Already enrolled?** Choose **Start** in the Mac app or use the run command below. Check **Online** on the dashboard. Run one worker per user account.
 
-1. **Download** · Choose **+ → Set up a new computer**. Select the computer and platform, then **Download private installer**.
-2. **Run once** · On that computer, connect to the VPN, extract the ZIP and open the launcher. Keep the window open.
-3. **Review** · Scan the QR with a phone that can reach the dashboard. Or choose **+**, enter the six digits and select **Review** within five minutes.
-4. **Approve** · Compare the name and fingerprint with the worker screen. If they match, select **Approve computer**. Wait for **Online**.
+1. **Download** · Connect to your VPN. In your dashboard choose **+ → Set up a new computer**, select the computer and platform, then **Download private installer**. Extract `roamrun.json`. Skip the installer if you already have [this fork's app or CLI](https://github.com/Lukx19/RoamRun/releases).
+2. **Display a PIN** · Use one row below. Keep the enrollment screen open.
 
-| Computer | Launcher |
-| --- | --- |
-| Windows x64 | `Install RoamRun.cmd` |
-| Mac · Apple silicon or Intel | `worker-mac.command` |
+| Computer | First enrollment | Run after approval |
+| --- | --- | --- |
+| Mac app | Menu bar → **Dashboard Worker… → Choose Profile…** → select `roamrun.json` | Starts automatically |
+| Mac with the app’s CLI link | `roamrun worker code --profile ./roamrun.json` | `roamrun worker run` |
+| Windows PowerShell | `.\roamrunctl.exe worker code --profile .\roamrun.json` | `.\roamrunctl.exe worker run` |
 
-The Rust worker starts at login. No Node.js is needed. Keep the ZIP private and delete it after installation.
+3. **Review** · Scan the QR or choose **+** and enter the six digits within five minutes. Select **Review**.
+4. **Approve** · Compare the computer and fingerprint with the worker screen. If they match, select **Approve computer**. Start the CLI worker if needed. Leave its terminal open.
+
+Keep the ZIP and profile private. The Mac app resumes the worker when it opens. **Stop Worker** disables resume. Finish any active work before stopping or quitting.
 
 <details>
-<summary>Expired PIN, older workers and installation checks</summary>
+<summary>Optional standalone installer and troubleshooting</summary>
 
-- Reopen the installer for a fresh PIN. Keep it private. The phone pairing code is separate.
-- No PIN or QR? Download a fresh private installer for this computer and extract the whole ZIP. Keep `roamrun.json` beside the launcher.
-- Windows installs to `%LOCALAPPDATA%\\RoamRun Worker\\roamrunctl.exe`. Mac installs to `~/Library/Application Support/RoamRun Worker/roamrunctl`.
+- For automatic startup at login without the Mac app, extract the whole ZIP. Open `Install RoamRun.cmd` on Windows x64 or `worker-mac.command` on Mac. This installs the Rust CLI and starts it for you. No Node.js is needed.
+- Expired PIN? Reopen the enrollment screen or rerun the code command. The phone pairing code is separate.
+- Run terminal commands from the folder containing the profile and executable, or adjust their paths.
 - Community builds lack publisher signing and notarization. Respect OS prompts and managed script policies.
 
 </details>
@@ -96,10 +94,10 @@ Use Android 11+ and a worker with [SDK Platform Tools](https://developer.android
 
 Choose **Revoke** and stop the worker.
 
-- **Windows** · Remove the **RoamRun Worker** shortcut from `shell:startup`.
-- **Mac** · Run `launchctl bootout gui/$(id -u)/eu.roamrun.worker` and remove `~/Library/LaunchAgents/eu.roamrun.worker.plist`.
+- **Windows standalone installer** · Remove the **RoamRun Worker** shortcut from `shell:startup`.
+- **Mac standalone installer** · Run `launchctl bootout gui/$(id -u)/eu.roamrun.worker` and remove `~/Library/LaunchAgents/eu.roamrun.worker.plist`.
 
-Run `roamrunctl worker leave` locally. Phone pairings remain intact.
+For the app, choose **Stop Worker**. For the CLI, stop the foreground process. Run `roamrun worker leave` or `roamrunctl worker leave` locally. Phone pairings remain intact.
 
 </details>
 
