@@ -48,6 +48,7 @@ impl Lab {
         let mut state = "revoked";
         let mut active = String::new();
         let mut launch = None;
+        let mut pin = None;
         let invite = field(&r, "invite")?;
         match self.store.db.accounts.get(&name) {
             Some(k) if k == &public => {
@@ -79,6 +80,24 @@ impl Lab {
                     }
                 }
             }
+            None if invite.starts_with("code-v1:") => {
+                require(
+                    !self.store.db.accounts.values().any(|k| k == &public)
+                        && self
+                            .invites
+                            .get(&name)
+                            .is_none_or(|o| o["request"].is_null()),
+                )?;
+                pin = Some(self.codes.display(
+                    &name,
+                    &public,
+                    &invite[8..],
+                    field(&r, "platform")?,
+                    t,
+                )?);
+                self.invites.remove(&name);
+                state = "display";
+            }
             None if !invite.is_empty() => {
                 let offer = self.invites.get_mut(&name).ok_or(DENY)?;
                 require(
@@ -98,7 +117,7 @@ impl Lab {
         } else {
             json!({"ip":"0.0.0.0","lan":"0.0.0.0","name":"none"})
         };
-        let body=json!({"at":t,"state":state,"nonce":nonce,"active":active,"launch":launch,"device":device}).to_string();
+        let body=json!({"at":t,"state":state,"pin":pin,"nonce":nonce,"active":active,"launch":launch,"device":device}).to_string();
         let sig = self
             .store
             .signer

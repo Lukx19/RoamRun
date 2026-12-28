@@ -136,7 +136,8 @@ async fn handle(req: Request<Incoming>, ip: IpAddr, gate: &Gate) -> Result<Reply
             _ => Err(404),
         };
     }
-    if !post || path != "/api" {
+    let download = path == "/installer";
+    if !post || (!download && path != "/api") {
         return Err(403);
     }
     let n = req
@@ -154,6 +155,30 @@ async fn handle(req: Request<Incoming>, ip: IpAddr, gate: &Gate) -> Result<Reply
         .to_bytes();
     if data.len() != n || data.contains(&b'\n') || serde_json::from_slice::<Value>(&data).is_err() {
         return Err(400);
+    }
+    if download {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct DownloadRequest {
+            name: String,
+            target: String,
+        }
+        let choice: DownloadRequest = serde_json::from_slice(&data).map_err(|_| 400u16)?;
+        let d = json!({"action":"profile","name":choice.name}).to_string();
+        let config: Value = serde_json::from_slice(&rpc(d.as_bytes()).await.map_err(|_| 503u16)?)
+            .map_err(|_| 503u16)?;
+        if config.get("error").is_some() {
+            return Err(409);
+        }
+        let bytes = installer::archive(&choice.target, config, &gate.origin)
+            .await
+            .map_err(|e| if e == "busy" { 429u16 } else { 503u16 })?;
+        let mut result = reply(200, "application/zip", bytes);
+        result.headers_mut().insert(
+            "content-disposition",
+            "attachment; filename=\"RoamRun.zip\"".parse().unwrap(),
+        );
+        return Ok(result);
     }
     let body = rpc(&data).await.map_err(|_| 503u16)?;
     let v: Value = serde_json::from_slice(&body).map_err(|_| 503u16)?;
@@ -198,8 +223,9 @@ pub async fn serve() -> Res<()> {
             let http = service_fn(move |req| {
                 let gate = gate.clone();
                 async move {
-                    let res = handle(req, peer.ip(), &gate)
+                    let res = timeout(Duration::from_secs(8), handle(req, peer.ip(), &gate))
                         .await
+                        .unwrap_or(Err(408))
                         .unwrap_or_else(|status| {
                             let mut r = reply(status, "application/json", "{}");
                             if status == 401 && gate.basic {
@@ -214,7 +240,7 @@ pub async fn serve() -> Res<()> {
                 }
             });
             let _ = timeout(
-                Duration::from_secs(8),
+                Duration::from_secs(60),
                 http1::Builder::new()
                     .keep_alive(false)
                     .max_buf_size(16384)

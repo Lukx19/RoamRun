@@ -40,16 +40,32 @@ pub struct Policy {
     pub introducer: Peer,
     #[serde(default)]
     pub additional: Vec<Peer>,
+    #[serde(default)]
+    pub android_vpn: Vec<Ipv4Addr>,
     pub relay: Relay,
     pub device: Phone,
 }
 pub fn local(ip: Ipv4Addr) -> bool {
     ip.is_private() && !matches!(ip.octets()[3], 0 | 255)
 }
-pub fn same_net(a: Ipv4Addr, b: Ipv4Addr) -> bool {
-    a.octets()[..3] == b.octets()[..3]
+fn shared(ip: Ipv4Addr) -> bool {
+    matches!(ip.octets(), [100, 64..=127, _, _])
+}
+pub fn vpn_ip(ip: Ipv4Addr) -> bool {
+    ip.is_private() || shared(ip)
 }
 impl Policy {
+    // The default preserves existing small-LAN deployments. For routed VPNs
+    // the operator can instead name the exact Android destinations.
+    pub fn on_vpn(&self, ip: Ipv4Addr) -> bool {
+        if !self.android_vpn.is_empty() {
+            return self.android_vpn.contains(&ip);
+        }
+        if shared(self.relay.ip) {
+            return shared(ip);
+        }
+        local(ip) && ip.octets()[..3] == self.relay.ip.octets()[..3]
+    }
     pub fn computers(&self) -> impl Iterator<Item = &Peer> {
         [&self.host, &self.introducer]
             .into_iter()
@@ -66,7 +82,7 @@ impl Policy {
             (&self.relay.name, self.relay.ip),
         ]) {
             require(
-                local(ip)
+                vpn_ip(ip)
                     && ips.insert(ip)
                     && names.insert(name)
                     && !name.is_empty()
@@ -77,7 +93,12 @@ impl Policy {
         require(
             self.additional.len() <= 30
                 && local(self.device.lan)
-                && !same_net(self.device.lan, self.relay.ip),
+                && !self.reserved(self.device.lan)
+                && !self.on_vpn(self.device.lan)
+                && self
+                    .android_vpn
+                    .iter()
+                    .all(|ip| vpn_ip(*ip) && !self.reserved(*ip)),
         )
     }
 }
@@ -119,7 +140,7 @@ impl Store {
             }
         };
         let signer = SigningKey::from_pkcs8_pem(&db.key).map_err(|_| "key")?;
-        require(local(db.lan) && !same_net(db.lan, policy.relay.ip))?;
+        require(local(db.lan) && !policy.on_vpn(db.lan) && !policy.reserved(db.lan))?;
         for (name, key) in &db.accounts {
             require(policy.computers().any(|p| p.name == *name) && verify_key(key).is_ok())?;
         }

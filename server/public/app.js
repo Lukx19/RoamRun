@@ -24,17 +24,17 @@ async function encrypt(id,remote,digits){
   try{return {pub:await pub(k),iv:b64(iv),data:b64(await crypto.subtle.encrypt(alg(id,iv),key,digits))}}
   finally{digits.fill(0)}
 }
-const errors={busy:'Finish or review the previous attempt first.',offline:'The selected computer is offline.',denied:'Request refused. Check the current enrollment and try again.',
+const errors={'invalid-code':'Invalid or expired PIN. Check the worker screen.','rate-limited':'Too many incorrect codes. Wait five minutes and reopen the installer.',busy:'Finish or review the previous attempt first.',offline:'The selected computer is offline.',denied:'Request refused. Check the current enrollment and try again.',
   'already-saved':'This worker already has a device record. Test it first.','no-nearby':'No other enrolled worker has a direct route to the Wi-Fi address.',
   'no-record':'No matching unencrypted local record.','no-adb':'Install Android SDK Platform Tools on the selected worker first.',
-  'check-network':'Check the selected Wi-Fi or ZeroTier network.','check-address':'Check the phone’s private IPv4 address and connection port.',
+  'check-network':'Check the selected Wi-Fi or VPN network.','check-address':'Check the phone’s private IPv4 address and connection port.',
   'check-ports':'Use two different current wireless debugging ports. Reopen the pairing sheet if its code expired.'}
 const lost='Dashboard unavailable. Check your connection and sign in again.'
 const alert=msg=>{text('alert',msg);show('alert',!!msg)}
 let state,busy=false,reading=false,display=null,mode='ios',timer=0,stamp=0,inviteUntil=0,shownFingerprint='',owner=''
 const worker=()=>state?.computers.find(r=>r.name===$('host').value)
 const clearCode=()=>{clearTimeout(timer);text('digits','');show('digits',false);$('pin').value=''}
-function clearInvite(){inviteUntil=0;$('invite').value='';show('invited',false);show('choose',true);shownFingerprint='';text('copy','Copy invitation')}
+function clearInvite(){resetPreview();inviteUntil=0;$('invite').value='';show('invited',false);show('choose',true);shownFingerprint='';text('copy','Copy invitation')}
 function privacy(){clearCode();if($('modal').open)$('modal').close();clearInvite()}
 document.addEventListener('visibilitychange',()=>{if(document.hidden){clearCode()}else refresh()})
 window.addEventListener('pagehide',()=>{privacy();display=null})
@@ -62,7 +62,7 @@ function controls(){
  text('nearHint',candidates.length?'Local Wi-Fi route detected on '+candidates.map(c=>label(c.name)).join(', ')+'.':'No nearby computer detected. Check the iPhone’s Wi-Fi address.')
  const apple=mode==='ios', saved=apple&&h?.saved==='saved', ready=h?.online&&(apple?saved:h.adb)
  const phone=apple?label(state?.device?.name||'iphone'):'Android'
- const path=apple||$('route').value==='zt'?'ZeroTier':'Wi-Fi'
+ const path=apple||$('route').value==='zt'?'VPN':'Wi-Fi'
  text('device',phone);text('network',apple?'Device control':'Wireless debugging')
  text('from',h?label(h.name):'Computer');text('to',phone);text('transport',path)
  const verified=state?.attempt?.phase==='connected'&&state.attempt.host===h?.name&&apple===['pair','test'].includes(state.attempt.action)&&h?.online&&(!apple||saved)
@@ -85,12 +85,12 @@ function controls(){
    clearCode();route()
  }
 }
-function route(){text('addrLabel',$('route').value==='zt'?'Android ZeroTier address':'Android Wi-Fi address')}
+function route(){text('addrLabel',$('route').value==='zt'?'Android VPN address':'Android Wi-Fi address')}
 function enroll(name){
- clearInvite()
+ clearInvite();$('getInstaller').open=!!name;$('legacy').open=false
  options('target',state.computers.filter(c=>!c.enrolled).map(c=>[c.name,label(c.name)]))
  if(name)$('target').value=name
- if($('target').value)$('modal').showModal()
+ if($('target').value){$('modal').showModal();if(!name)$('workerPin').focus()}else alert('No computer is available for enrollment.')
 }
 function render(j){
  state=j
@@ -103,14 +103,14 @@ function render(j){
    list.dataset.key=key
    list.replaceChildren(...rows.map(r=>{
      const row=make('div','','row'),top=make('div','','bar')
-     top.append(make('strong',label(r.name)),make('span',r.online?'Online':r.enrolled?'Offline':r.pending?'Pending':'Not enrolled',r.online?'pill on':'pill'))
+     top.append(make('strong',label(r.name)),make('span',r.online?'Online':r.enrolled?'Offline':r.pending||r.awaitingCode?'Pending':'Not enrolled',r.online?'pill on':'pill'))
      row.append(top)
      if(r.platform)row.append(make('small',[r.platform,r.arch,r.revision?.slice(0,7),r.near?'Near iPhone':'',r.adb?'ADB':''].filter(Boolean).join(' · ')))
-     const btn=make('button',r.enrolled?'Revoke':r.pending?'Review fingerprint':'Enroll','small secondary')
+     const btn=make('button',r.enrolled?'Revoke':r.pending?'Review fingerprint':r.awaitingCode?'Enter PIN':'Enroll','small secondary')
      btn.onclick=()=>{
        if(r.enrolled){if(confirm('Revoke '+label(r.name)+'? Its saved phone pairings stay on that computer.'))act('revoke',{name:r.name})}
        else if(r.pending){if(confirm('Does this match the fingerprint on '+label(r.name)+'?\n\n'+r.pending))act('approve',{name:r.name,fingerprint:r.pending})}
-       else enroll(r.name)
+       else enroll(r.awaitingCode?undefined:r.name)
      }
      row.append(btn)
      return row
@@ -151,7 +151,7 @@ async function refresh(){
  if(reading||busy||document.hidden)return
  reading=true
  const before=stamp
- try{const j=await request({action:'status'});if(stamp===before){render(j);if($('alert').textContent===lost)alert('')}}
+ try{const j=await request({action:'status'});if(stamp===before){render(j);updatePreview();showScanned();if($('alert').textContent===lost)alert('')}}
  catch{if(stamp===before){state=null;privacy();display=null;controls();$('health').className='pill';text('health','Offline');alert(lost)}}
  finally{reading=false}
 }
@@ -192,13 +192,92 @@ async function act(action,extra={}){
        timer=setTimeout(clearCode,Math.min(30000,j.until-Date.now()))
      }finally{v.fill(0)}
    }else{
-     if(action==='approve')$('modal').close()
+     if(action==='approve'||action==='confirm')$('modal').close()
      render(j)
      if(body.host)$('attempt').scrollIntoView({block:'nearest'})
    }
  }catch(e){if($('modal').open)$('modal').close();alert(e.message||lost)}
  finally{busy=false;controls();refresh()}
 }
+// The QR fragment stays in the browser. Scanning never approves a worker.
+let scanned='',ticket=null,generation=0
+function takeFragment(){
+ const match=/^#enroll=(\d{6})$/.exec(location.hash)
+ if(location.hash.startsWith('#enroll='))history.replaceState(null,'',location.pathname)
+ scanned=match?.[1]||''
+}
+function showScanned(){
+ if(!scanned||!state||state.attempt?.active)return
+ const code=scanned;scanned=''
+ enroll()
+ if($('modal').open){$('workerPin').value=code;lookupCode()}
+}
+takeFragment()
+window.addEventListener('hashchange',()=>{takeFragment();showScanned()})
+function resetPreview(){
+ generation++;ticket=null
+ $('workerPin').value=''
+ text('workerFingerprint','');text('workerName','');text('workerPlatform','')
+ show('preview',false);show('choose',true);show('enrollError',false)
+ $('lookup').disabled=false;$('confirmWorker').disabled=false
+}
+function enrollmentError(message){text('enrollError',message);show('enrollError',true)}
+function updatePreview(){
+ if(!ticket)return
+ const remaining=Math.ceil((ticket.until-Date.now())/1000)
+ if(remaining<=0||!state?.computers.some(r=>r.name===ticket.name&&r.awaitingCode)){
+   resetPreview();enrollmentError('Code expired or worker disconnected. Check the computer.');return
+ }
+ text('workerExpiry','Expires in '+remaining+' seconds')
+}
+async function lookupCode(){
+ const pin=$('workerPin').value.replace(/\s/g,'')
+ resetPreview()
+ if(!/^\d{6}$/.test(pin))return enrollmentError('Enter the six digits on the worker screen.')
+ const current=generation
+ $('lookup').disabled=true
+ try{
+    const j=await request({action:'lookup',pin})
+    if(current!==generation||!$('modal').open)return
+    ticket=j
+    text('workerName',label(j.name));text('workerPlatform',j.platform)
+    text('workerFingerprint',j.fingerprint)
+    show('preview',true);show('choose',false)
+ }catch(e){if(current===generation)enrollmentError(e.message)}
+ finally{if(current===generation)$('lookup').disabled=false}
+}
+$('lookupForm').onsubmit=e=>{e.preventDefault();lookupCode()}
+$('back').onclick=()=>{resetPreview();$('workerPin').focus()}
+$('confirmWorker').onclick=async()=>{
+ if(!ticket||busy||ticket.until<=Date.now())return
+ const {name,ticket:proof}=ticket
+ $('confirmWorker').disabled=true
+ await act('confirm',{name,ticket:proof})
+}
+function instructions(){
+ const windows=$('platform').value==='windows-x64'
+ text('installHelp','Extract the ZIP on the selected computer and run '+(windows?'Install RoamRun.cmd':'worker-mac.command')+'. Keep the window open until you approve it. This package contains private network settings.')
+}
+$('platform').onchange=instructions
+instructions()
+$('download').onclick=async()=>{
+ const name=$('target').value,target=$('platform').value
+ const current=generation
+ $('download').disabled=true;show('enrollError',false)
+ text('download','Preparing installer…')
+ try{
+    const r=await fetch('/installer',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',referrerPolicy:'same-origin',
+      headers:{'Content-Type':'application/json','X-RoamRun':'1'},body:JSON.stringify({name,target}),signal:AbortSignal.timeout(60000)})
+    if(!r.ok||!r.headers.get('content-type')?.startsWith('application/zip'))throw Error()
+    const blob=await r.blob()
+    if(current!==generation)return
+    const a=make('a','Download')
+    a.href=URL.createObjectURL(blob);a.download='RoamRun-'+name+'-'+target+'.zip'
+    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+ }catch{if(current===generation)enrollmentError('Package unavailable. Check your sign-in and the worker files on the server.')}
+ finally{$('download').disabled=false;text('download','Download private installer')}
+}
+
 $('enroll').onclick=()=>enroll()
 $('close').onclick=()=>$('modal').close()
 $('modal').onclose=clearInvite

@@ -1,4 +1,6 @@
 mod control;
+mod enrollment;
+mod installer;
 mod registry;
 mod web;
 mod worker;
