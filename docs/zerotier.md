@@ -18,6 +18,8 @@ stable. Device listings can also check Tailscale for unrelated remote signers.
 
 ## First introduction to a remote worker
 
+The [dashboard](worker.md#remote-pairing) uses a temporary Wi-Fi listener and authenticated outbound connections. The following instructions cover the separate standalone CLI.
+
 **Experimental.** The original direct ZeroTier introduction succeeded with
 a real phone. The discovery-only path below needs an iPhone compatibility test.
 In particular, iOS must accept a Bonjour target reachable via the VPN outside

@@ -31,7 +31,7 @@ To see the password, run `cat "$DASHBOARD_SECRET_FILE"` in the same private term
 
 Already using a secret manager? Skip the file setup and have it export `DASHBOARD_SECRET`. Set only [one password source](deployment.md#secrets).
 
-**4. Start and sign in** · Allow your workers and iPhone to reach TCP **41830** on the server’s VPN address. In the same terminal, run `./roamrun-server`.
+**4. Start and sign in** · Allow your workers to reach TCP **41830** on the server’s VPN address. In the same terminal, run `./roamrun-server`.
 
 Open [the local dashboard](http://127.0.0.1:38444) on the server. Sign in as `admin` with the password from step 3. Select **+ → Set up a new computer** and [follow the worker guide](../docs/worker.md#enroll-a-computer).
 
@@ -43,7 +43,7 @@ For a private HTTPS dashboard, set `WORKER_JOIN=1` on the web service. This is o
 
 - **What it exposes** · A password-free HTTPS GET to `/.well-known/roamrun` returns the coordinator VPN address and its public verification key. Limit access to the intended network. If using SSO, let only this exact GET reach the server without a login redirect.
 - **What stays protected** · The coordinator identifies computers by configured VPN source. Each worker generates its own key. Approval still requires a matching PIN and fingerprint in the authenticated dashboard.
-- **Start** · Follow the [worker guide](../docs/worker.md#enroll-a-computer). Workers need direct access to both HTTPS and coordinator TCP 41830. Remote discovery uses outbound connections. [Direct Wi-Fi pairing](../docs/worker.md#iphone) temporarily listens on the chosen worker for the phone only.
+- **Start** · Follow the [worker guide](../docs/worker.md#enroll-a-computer). Workers need direct access to both HTTPS and coordinator TCP 41830. For [iPhone pairing](../docs/worker.md#iphone), the nearby worker listens temporarily for the configured phone on Wi-Fi. Both workers connect outbound to the coordinator.
 
 ## Using another screen
 

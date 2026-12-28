@@ -92,6 +92,14 @@ for(const scenario of ['pair','replace','local-pair','local-replace','forward','
    assert.equal(owner().attempt.phase,'ready')
    assert.equal(owner().attempt.forward,true)
  }
+ if((local||forward)&&!outcome){
+   const other=connect({host:'192.168.22.2',port,localAddress:'192.168.22.9'})
+   other.on('error',()=>{})
+   await once(other,'connect')
+   await new Promise(resolve=>other.once('close',resolve))
+   await wait(()=>owner().attempt.reason==='wrong-source','missing address mismatch')
+   assert.equal(owner().attempt.phase,'ready')
+ }
  const phone=connect({host:local||forward?'192.168.22.2':policy.relay.ip,port,localAddress:local||forward?policy.device.lan:policy.device.ip})
  phone.on('error',()=>{})
  t.after(()=>phone.destroy());await once(phone,'connect')
@@ -106,6 +114,7 @@ for(const scenario of ['pair','replace','local-pair','local-replace','forward','
  function frame(obj){const body=JSON.stringify({message:{plain:{_0:obj}}});return joinB('RPPairing',u16(body.length),body)}
  phone.write(joinB(frame({request:{_0:{handshake:{_0:{hostOptions:{attemptPairVerify:false}}}}}}),frame({event:{_0:{pairingData:{_0:{data:'BgEBAAEA'}}}}})))
  await wait(()=>owner().attempt.code,'no sealed callback')
+ assert.equal(owner().attempt.reason,null)
  const sealed=c.owner({action:'open',id:job,secret:'tab'})
  assert(/^[0-9]{6}$/.test(key.open(sealed.box,job)))
  c.owner({action:'cancel',id:job})
