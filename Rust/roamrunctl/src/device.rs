@@ -751,6 +751,20 @@ pub fn unstub(name: &str) {
     std::fs::remove_file(folder().unwrap().join(format!("{name}.json"))).unwrap();
 }
 
+/// Only inspect the configured alias. Never list or contact other devices.
+pub(crate) fn dashboard_record(name: &str, ip: std::net::Ipv4Addr, connect: bool) -> &'static str {
+    let (path, sealed) = match kept(name) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return "missing",
+        _ => return "blocked",
+    };
+    if sealed { return "locked" }
+    let Ok((saved, _)) = read(name, &path, false) else { return "blocked" };
+    if saved.signer.is_some() || saved.ip != ip.to_string() { return "conflict" }
+    if !connect { return "saved" }
+    if open(&saved).is_ok() { "connected" } else { "unreachable" }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,18 +1040,4 @@ mod tests {
         assert_eq!(said("{\"ok\":false,\"error\":\"no\"}".into()).unwrap_err(), "no");
         assert!(said("garbage".into()).is_err());
     }
-}
-
-/// Only inspect the configured alias. Never list or contact other devices.
-pub(crate) fn dashboard_record(name: &str, ip: std::net::Ipv4Addr, connect: bool) -> &'static str {
-    let (path, sealed) = match kept(name) {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return "missing",
-        _ => return "blocked",
-    };
-    if sealed { return "locked" }
-    let Ok((saved, _)) = read(name, &path, false) else { return "blocked" };
-    if saved.signer.is_some() || saved.ip != ip.to_string() { return "conflict" }
-    if !connect { return "saved" }
-    if open(&saved).is_ok() { "connected" } else { "unreachable" }
 }
