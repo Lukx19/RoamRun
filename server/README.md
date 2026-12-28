@@ -43,7 +43,7 @@ For a private HTTPS dashboard, set `WORKER_JOIN=1` on the web service. This is o
 
 - **What it exposes** · A password-free HTTPS GET to `/.well-known/roamrun` returns the coordinator VPN address and its public verification key. Limit access to the intended network. If using SSO, let only this exact GET reach the server without a login redirect.
 - **What stays protected** · The coordinator identifies computers by configured VPN source. Each worker generates its own key. Approval still requires a matching PIN and fingerprint in the authenticated dashboard.
-- **Start** · Follow the [worker guide](../docs/worker.md#enroll-a-computer). Workers need direct access to both HTTPS and coordinator TCP 41830. No inbound port is required on the computer.
+- **Start** · Follow the [worker guide](../docs/worker.md#enroll-a-computer). Workers need direct access to both HTTPS and coordinator TCP 41830. Remote discovery uses outbound connections. [Direct Wi-Fi pairing](../docs/worker.md#iphone) temporarily listens on the chosen worker for the phone only.
 
 ## Using another screen
 
