@@ -1,19 +1,40 @@
 # RoamRun server
 
-The fork ships one Rust binary with two roles. The dashboard serves its embedded web app and authenticates every request. The coordinator accepts signed worker polls, tracks enrollments and holds pairing traffic for one active round. The services use a private Unix socket. The web service never mounts the worker registry.
+Run **one executable** on a private host reachable from your computers and phones. It includes the coordinator, web dashboard and password login. Docker, an HTTPS reverse proxy and SSO are optional.
 
-~~~mermaid
-flowchart LR
-  Browser -->|Private HTTPS| Proxy
-  Proxy -->|Basic or injected bearer| Web[Dashboard]
-  Web -->|Unix socket| Hub[Coordinator]
-  Worker -->|Signed polls and pairing| Hub
-  Nearby[Nearby Mac or Windows PC] -->|Signed polls and discovery metadata| Hub
-  Nearby -. Bonjour on local Wi-Fi .-> Phone[iPhone]
-  Phone -->|First introduction only| Hub
-  Worker -->|Saved pairing over VPN| Phone
-  Worker -->|Wireless debugging| Android
+[Quick start](#quick-start) · [Remote browser](#remote-browser) · [Worker installers](#worker-installers) · [Network](#vpn-requirements) · [Docker](#optional-docker-compose) · [SSO](#optional-reverse-proxy-and-voidauth)
+
+## Quick start
+
+1. Download the [Linux x64 server bundle](https://github.com/Lukx19/RoamRun/releases) and verify its checksum. Extract into a private folder as an ordinary user. Alternatively, run `cargo build --release --locked` in `server/` and copy `target/release/roamrun-server` and `policy.example.json` into that folder.
+2. Copy `policy.example.json` to `policy.json`. Replace the examples with your own aliases and stable VPN addresses. Set `relay.ip` to this host, `relay.interface` to its VPN adapter, `host` to the owning computer, `introducer` to the nearby computer and `device` to the iPhone. Use the phone’s current Wi-Fi IPv4 for `device.lan`. Every VPN address and alias must be unique. For additional computers use the `additional` array.
+3. Allow your approved workers and iPhone to reach **TCP 41830** at `relay.ip`. See [VPN requirements](#vpn-requirements).
+4. In that folder, create a password once and run the server. Save the contents of `dashboard.secret` in your password manager. You can also supply your own single line of 16–256 printable ASCII characters without spaces.
+
+~~~sh
+umask 077
+test -e dashboard.secret || openssl rand -hex 32 > dashboard.secret
+chmod 600 dashboard.secret
+./roamrun-server
 ~~~
+
+5. On the server, open **http://127.0.0.1:38444** and sign in as **admin**. On a headless server, use an existing SSH connection with `ssh -N -L 127.0.0.1:38444:127.0.0.1:38444 user@server` and open that same URL on your computer. Use manual PIN entry with this local URL. For QR on another device use [direct HTTPS](#remote-browser).
+6. Follow the [worker guide](../docs/worker.md). Leave the process running. For automatic startup, use your service manager with the same working directory and user. Keep `state/` private and persistent.
+
+## Remote browser
+
+For direct access from a phone or another computer, use the built-in TLS listener. The browser needs a secure context for encrypted phone codes. No proxy or SSO is required.
+
+- Place a certificate chain trusted by your browsers in `dashboard.crt` and the matching private PEM key in `dashboard.key`. Limit key access to the server user.
+- Point the certificate hostname at `relay.ip`. Allow only dashboard operators to reach TCP **38444** there. Start the server with the exact browser origin, without a trailing slash. For example, run `ORIGIN=https://devices.example.internal:38444 ./roamrun-server`.
+- Open that URL and use the same password. The dashboard binds to the configured private IPv4. Without an HTTPS origin it stays on loopback. Keep the worker network encrypted even when the dashboard uses HTTPS.
+
+## Worker installers
+
+With a bundled `workers/` folder, choose **+ → Set up a new computer** to download a private ZIP. The ZIP includes that computer’s network settings, dashboard address and coordinator public key. It contains no password or enrollment token.
+
+- For source builds, download the verified Windows x64 and both macOS archives plus the trusted SHA256SUMS from the same PIN-capable release. Use Node 22+, tar and unzip to run `node stage-workers.mjs /path/to/verified-release ./workers` from this source directory. Place the resulting folder alongside the executable. This one-time packaging step is optional. Manual invitations still work without it.
+- A PIN or QR starts review. Sign in, compare fingerprints, then approve. Codes expire in five minutes or after 15 seconds without a worker heartbeat. Five wrong PINs within five minutes temporarily block lookup.
 
 ## VPN requirements
 
@@ -24,35 +45,24 @@ Use an encrypted private network such as ZeroTier, Tailscale or WireGuard. The c
 - The dashboard can use a separate private HTTPS network. A QR opens that dashboard, so use manual PIN entry from a connected browser if the scanner cannot reach it.
 - For Android over a routed VPN, set the optional top-level policy field `"android_vpn": ["100.90.10.8"]` to the exact allowed phone addresses. Without it, the dashboard classifies the relay’s private /24 or shared /10 as VPN addresses. Keep local Wi-Fi distinct from these ranges. Some phones limit wireless debugging to Wi-Fi.
 
-## Deploy on a Linux host
+## Optional Docker Compose
 
-Start in the server directory with Docker Engine and Compose v2.
+Use this if you prefer containers. Stop any standalone instance first. Compose runs the same executable in two roles. The dashboard talks to the coordinator over a private Unix socket and does not mount its registry.
 
-1. Copy `policy.example.json` to `policy.json`. Replace every sample address and alias. The relay interface is the host’s VPN interface name. The device LAN field is its current Wi-Fi IPv4. For more computers add objects like `{"name":"laptop","ip":"10.77.0.6"}` to `additional`. Each name and overlay IP must be unique.
-2. Set `VPN_IP` (legacy `ZEROTIER_IP`) in `.env` to the exact host VPN IPv4 in `relay.ip`. Keep `ORIGIN=http://127.0.0.1:38444` for local use, or set it to the private HTTPS origin including any nonstandard port and no trailing slash. The default web port is bound to host loopback. Keep the web and worker networks separate.
-3. Save a unique password as a single line of 16–256 printable ASCII characters without spaces. Run the following in a fresh directory, or use your own secret manager. The two containers run as UID 1000. File-backed Compose secrets must be readable by that UID. Keep the password in your password manager.
+- In `server/`, create the policy and password as above. Make the password and optional `workers/` directory readable by UID 1000. The worker files mount read-only.
+- Set `VPN_IP` in `.env` to `relay.ip` (legacy `ZEROTIER_IP` also works). The dashboard defaults to loopback. For a private HTTPS proxy set `ORIGIN` to the external origin. The split web role expects the proxy to terminate TLS.
+- Run the commands below. The example uses its own state volume. Preserve an existing registry if migrating from standalone.
 
 ~~~sh
-umask 077
-cp -n policy.example.json policy.json
-test -e dashboard.secret || openssl rand -hex 32 > dashboard.secret
-chmod 600 dashboard.secret
-# Edit policy.json and .env before starting.
-# Optional private installers, run as UID 1000 before Compose
-node stage-workers.mjs /path/to/verified-release ./workers
 docker compose config -q
 docker compose build coordinator
 docker compose up -d --no-build --wait
 docker compose ps
 ~~~
 
-For private installers, use Node 22+, tar and unzip. Download the Windows x64 and both macOS archives plus the trusted SHA256SUMS from the same [PIN-capable release](https://github.com/Lukx19/RoamRun/releases). The staging command verifies checksums, requires a common revision and extracts only the expected files to a new directory. Mount that directory read-only at `/workers` in the dashboard. To upgrade, stage a new directory and switch the mount when recreating the dashboard. If omitted, manual invitations remain available.
-
-4. Sign in as `admin` with that password. Use a private HTTPS reverse proxy for remote access. The browser needs a secure context for Web Crypto. Choose **+**, then follow the [worker enrollment guide](../docs/worker.md). Verify the displayed fingerprint locally. A private ZIP contains the selected worker’s VPN configuration, dashboard origin and coordinator public key. It contains no password or enrollment token. A PIN or QR starts review only. Codes expire in five minutes or after 15 seconds without a worker heartbeat. Five incorrect PINs within five minutes temporarily block lookup. Never log request bodies. Workers reconnect at login. [Signed updates](../updates/README.md) are optional.
-
 The current operator has full control of all enrolled computers’ pairing actions. Only share credentials with an operator you trust. Basic credentials may be cached by a browser. Use a private browser profile on shared machines and close the whole profile when done. To rotate the password replace the file, then recreate just the dashboard with `docker compose up -d --no-build --no-deps --force-recreate --wait dashboard`.
 
-## Reverse proxy and VoidAuth
+## Optional reverse proxy and VoidAuth
 
 In Basic mode preserve the original Host and Authorization, including the browser’s 401 challenge response. Restrict ingress to your private network. Keep the backend connection private, use TLS for any untrusted hop, rate-limit requests and disable request body and credential logging. You can set `TRUSTED_PROXY` to the exact source IP observed on the backend to require that peer and `X-Forwarded-Proto: https`.
 
@@ -65,15 +75,15 @@ For proxy authentication configure a **separate random bearer token**, at least 
 
 ## Lifecycle and privacy
 
-The coordinator writes `/state/registry.json` atomically. Protect this volume and its backups as credentials. It contains the coordinator signing key, enrolled public keys, device network settings, recent spent job IDs and any unresolved round marker. The registry format is compatible with the earlier private coordinator. A crash with a pending round requires manual review. Invitations and encrypted code offers stay in memory. iPhone offers can be opened once in the initiating tab for up to 60 seconds. Keep this tab visible on a second screen. Android codes are encrypted in the browser for the selected worker. The phone pairing keys remain on that worker.
+The coordinator writes `state/registry.json` (inside `/state` for Docker) atomically. Protect this volume and its backups as credentials. It contains the coordinator signing key, enrolled public keys, device network settings, recent spent job IDs and any unresolved round marker. The registry format is compatible with the earlier private coordinator. A crash with a pending round requires manual review. Invitations and encrypted code offers stay in memory. iPhone offers can be opened once in the initiating tab for up to 60 seconds. Keep this tab visible on a second screen. Android codes are encrypted in the browser for the selected worker. The phone pairing keys remain on that worker.
 
-Upgrade only while idle. Stop dashboard writes and back up the registry privately. Keep the previous image tagged. Run the new image with the same state and policy. To roll back, set `RR_IMAGE` to the previous tag and run `docker compose up -d --no-build --wait`. Preserve current state when rolling back. Never delete the volume or restore older replay history over active workers. Use a fresh login after changing authentication.
+Upgrade only while idle. Stop dashboard writes and back up the registry privately. For a standalone upgrade, stop the process, replace the executable and workers together and restart in the same folder. Keep the previous files for rollback. For Docker, keep the previous image tagged. Run the new image with the same state and policy. To roll back, set `RR_IMAGE` to the previous tag and run `docker compose up -d --no-build --wait`. Preserve current state when rolling back. Never delete the volume or restore older replay history over active workers. Use a fresh login after changing authentication.
 
 ## Verification
 
 Run `cargo test --locked`, `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` here. The server workflow also builds the container, starts a disposable Compose deployment, checks unauthenticated denial and authenticated status, and exports a Linux x64 image and binary. Verify the Actions artifact digest and the included SHA256SUMS before use.
 
-On Linux with user and network namespaces enabled, Node 22+, iproute2, util-linux and curl, run the following with absolute paths to a matching server and worker. Set `RR_QR_DECODER` to an absolute path to jsQR 1.4.0 to decode and verify the terminal output as well. The tests use isolated network namespaces, synthetic Bonjour and a fake adb. They check discovery, a one-time encrypted iPhone callback, Android pairing and reconnect, and worker revocation. A physical phone must still accept the advertised overlay address. Android Wireless debugging may listen on Wi-Fi only.
+On Linux with user and network namespaces enabled, Node 22+, iproute2, util-linux, OpenSSL and curl, run the following with absolute paths to a matching server and worker. Set `RR_QR_DECODER` to an absolute path to jsQR 1.4.0 to decode and verify the terminal output as well. The tests use isolated network namespaces, synthetic Bonjour and a fake adb. They check discovery, a one-time encrypted iPhone callback, Android pairing and reconnect, and worker revocation. A physical phone must still accept the advertised overlay address. Android Wireless debugging may listen on Wi-Fi only.
 
 ~~~sh
 RR_SERVER=/path/to/roamrun-server RR_WORKER=/path/to/roamrunctl bash tests/check.sh

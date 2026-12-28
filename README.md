@@ -2,7 +2,7 @@
 
 This fork ships the Rust server, private dashboard, Windows and Mac workers and signed updates together on **main**.
 
-[Deploy the dashboard with Compose](server/README.md) · [Enroll a computer](docs/worker.md) · [Download workers](https://github.com/Lukx19/RoamRun/releases) · [Optional updates](updates/README.md) · [Standalone CLI](docs/zerotier.md)
+[Run the server](server/README.md) · [Enroll a computer](docs/worker.md) · [Download workers](https://github.com/Lukx19/RoamRun/releases) · [Optional updates](updates/README.md) · [Standalone CLI](docs/zerotier.md)
 
 The upstream project guide follows.
 

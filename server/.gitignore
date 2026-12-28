@@ -6,3 +6,5 @@
 /secrets/
 /dashboard.secret
 /workers/
+/dashboard.crt
+/dashboard.key

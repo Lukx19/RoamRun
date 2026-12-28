@@ -77,7 +77,7 @@ impl AsRef<[u8]> for Download {
         &self.data
     }
 }
-pub async fn archive(target: &str, config: Value, origin: &str) -> Res<Bytes> {
+pub async fn archive(target: &str, config: Value, origin: &str, single: bool) -> Res<Bytes> {
     static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
     let target = platform(target)?;
     let lease = SLOTS
@@ -86,7 +86,7 @@ pub async fn archive(target: &str, config: Value, origin: &str) -> Res<Bytes> {
         .try_acquire_owned()
         .map_err(|_| "busy")?;
     let profile = json!({"config":config,"origin":origin});
-    let base = var("WORKERS", "/workers");
+    let base = var("WORKERS", if single { "workers" } else { "/workers" });
     tokio::task::spawn_blocking(move || {
         let bytes = package(Path::new(&base), target, &profile)?;
         Ok(Bytes::from_owner(Download {

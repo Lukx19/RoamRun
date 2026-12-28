@@ -1,8 +1,18 @@
 # RoamRun Worker · Set up and start fresh
 
-[Enroll](#enroll-a-computer) · [Cancel](#cancel-a-round) · [iPhone](#iphone) · [Android](#android) · [Remove a worker](#remove-a-worker)
+[Server](#why-you-need-a-server) · [Enroll](#enroll-a-computer) · [Cancel](#cancel-a-round) · [iPhone](#iphone) · [Android](#android) · [Remove a worker](#remove-a-worker)
 
 **Already paired?** Try **Test direct connection** for iPhone or **Reconnect paired phone** for Android first. Enrolling a computer preserves saved phone pairings.
+
+## Why you need a server
+
+The dashboard workflow needs **one [RoamRun server](../server/README.md)** for all your computers. It can run as a single executable on a reachable private host.
+
+- The coordinator remembers approved computers, shows which ones are online and sends a pairing request to the worker you choose. Workers connect out, so they need no new inbound TCP port.
+- During first iPhone setup, a nearby computer advertises on Wi-Fi. The iPhone reaches the coordinator, which forwards pairing traffic to the chosen worker. Android pairs directly with that worker.
+- The worker keeps the phone pairing. After setup it can connect directly without the nearby computer. Keep the server running for the dashboard and new requests.
+
+If someone already runs the server, ask for the private dashboard address and sign-in details. Skip server setup on the worker.
 
 ## Enroll a computer
 

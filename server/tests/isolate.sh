@@ -27,6 +27,7 @@ ip addr add 100.92.1.1/32 dev coordinator
 inside ip addr add 100.114.1.7/32 dev test-zt
 ip route add 100.114.1.7/32 dev coordinator src 100.92.1.1
 inside ip route add 100.92.1.1/32 dev test-zt src 100.114.1.7
+bash tests/standalone.sh
 node --test tests/code.mjs
 node --test tests/native.mjs
 unshare --net -- sleep 100 &
