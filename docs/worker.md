@@ -1,9 +1,9 @@
 # RoamRun Worker
 
-This experimental build adds an opt-in background worker. It needs a compatible private coordinator and an authorized ZeroTier interface. No new inbound TCP rules are required on computers. Only enroll with a coordinator you control. Anyone with dashboard access can approve a machine, initiate pairing or test an existing device. Keep it private.
+This experimental build adds an opt-in background worker. It needs the [private Rust coordinator](../server/README.md) and an authorized ZeroTier interface. No new inbound TCP rules are required on computers. Only enroll with a coordinator you control. Anyone with dashboard access can approve a machine, initiate pairing or test an existing device. Keep it private.
 
 1. Download your platform archive, verify SHA256SUMS and extract it. Keep the existing app and saved RoamRun devices.
-2. On the dashboard choose **Enroll computer**, select the correct assigned computer and copy the short-lived invitation privately.
+2. On the dashboard choose **+** (Enroll computer), select the correct assigned computer and copy the short-lived invitation privately.
 3. On Windows run **.\worker-windows.ps1** in your own PowerShell session. On macOS run **./worker-mac.command**. Review the scripts first. These community builds are not publisher-signed or notarized. Respect your system security settings. For foreground operation use **roamrunctl worker enroll** then **roamrunctl worker run**.
 4. Paste the invitation into the local prompt. Compare the fingerprint with the dashboard before approving. The installer configures the worker to start at user login. The private key remains on the computer.
 

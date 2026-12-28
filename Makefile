@@ -107,8 +107,9 @@ licenses: device-lib
 	# roamrunctl's, for every system it is built for: its archives carry this file.
 	cd Rust/roamrunctl && $(CARGO) fetch --locked && $(CARGO) metadata --format-version 1 --locked \
 		| $(CURDIR)/scripts/third-party-licenses.py roamrunctl > THIRD-PARTY-LICENSES.txt
+	cd server && $(CARGO) fetch --locked && $(CARGO) metadata --format-version 1 --locked | $(CURDIR)/scripts/third-party-licenses.py roamrun-server > THIRD-PARTY-LICENSES.txt
 
-# The crates both Cargo.lock files pin, against the published advisories (asks api.osv.dev).
+# The crates all Cargo.lock files pin, against the published advisories (asks api.osv.dev).
 audit:
 	scripts/audit-crates.py
 

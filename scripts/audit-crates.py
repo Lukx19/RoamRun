@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the crates the Cargo.lock files pin against the advisories OSV holds (RustSec's among them).
 Exits 1 for an advisory that isn't listed below with why it doesn't reach RoamRun.
-usage: audit-crates.py [Cargo.lock …]   (both crates' by default)"""
+usage: audit-crates.py [Cargo.lock …]   (all crates by default)"""
 import json, re, sys, urllib.request
 
 # Looked into, and why each doesn't apply. One that no longer matches is said, to be removed.
@@ -34,7 +34,7 @@ def ask(url, body=None):
     return json.load(urllib.request.urlopen(request, timeout=60))
 
 crates = []
-for path in sys.argv[1:] or ["Rust/RoamRunDevice/Cargo.lock", "Rust/roamrunctl/Cargo.lock"]:
+for path in sys.argv[1:] or ["Rust/RoamRunDevice/Cargo.lock", "Rust/roamrunctl/Cargo.lock", "server/Cargo.lock"]:
     for block in open(path).read().split("[[package]]")[1:]:
         field = lambda name: (re.search(rf'^{name} = "([^"]+)"', block, re.M) or [None, None])[1]
         # Ours aren't on crates.io. The pinned fork is asked about by its crate's name and version:

@@ -1,6 +1,10 @@
-> **Dashboard worker** · [Enroll, pair and manage computers](docs/worker.md)
+# RoamRun · ZeroTier fork
 
-> **ZeroTier fork** · [Standalone Windows and Mac setup](docs/zerotier.md) · [Prebuilt CLI](https://github.com/Lukx19/RoamRun/releases). The upstream project guide follows.
+This fork ships the Rust server, private dashboard, Windows and Mac workers and signed updates together on **main**.
+
+[Deploy the dashboard with Compose](server/README.md) · [Enroll a computer](docs/worker.md) · [Download workers](https://github.com/Lukx19/RoamRun/releases) · [Optional updates](updates/README.md) · [Standalone CLI](docs/zerotier.md)
+
+The upstream project guide follows.
 
 <p align="center">
   <img src="docs/images/icon.png" width="128" height="128" alt="RoamRun icon">
