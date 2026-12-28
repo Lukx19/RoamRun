@@ -1,5 +1,6 @@
-//! Outbound-only, fixed-function dashboard worker. Never interpret a shell
+//! Fixed-function dashboard worker. Never interpret a shell
 //! command, arbitrary URL or executable from the coordinator.
+mod platform_tools;
 use crate::{device, wire, zerotier, Side};
 use base64::{
     engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as URL},
@@ -273,8 +274,8 @@ impl Agent {
         });
         let body=json!({"name":c.name,"ip":c.ip,"public":B64.encode(self.signing.verifying_key().as_bytes()),
         "interface":iface,"platform":std::env::consts::OS,"arch":std::env::consts::ARCH,"revision":REV,
-        "nonce":nonce,"at":now(),"invite":invite,"near":near,"saved":saved,"wrap":public(&self.wrapping)?,
-        "adb":adb_path().is_some(),"event":event}).to_string();
+        "nonce":nonce,"at":now(),"invite":invite,"near":near,"saved":saved,"canReplace":true,"canLocal":true,"canInstall":platform_tools::supported(),"wrap":public(&self.wrapping)?,
+        "adb":adb_path(false).is_some(),"event":event}).to_string();
         let sig = B64.encode(
             self.signing
                 .sign(format!("rr-worker-v1\n{body}").as_bytes())
@@ -305,6 +306,14 @@ impl Agent {
 }
 
 static DISPLAY: OnceLock<(String, String)> = OnceLock::new();
+pub fn dashboard_pairing() -> bool {
+    DISPLAY.get().is_some()
+}
+pub fn contact() {
+    if DISPLAY.get().is_some() {
+        println!("{}", json!({"stage":"contact"}))
+    }
+}
 pub fn ready() {
     if DISPLAY.get().is_some() {
         println!("{}", json!({"stage":"ready"}))
@@ -323,7 +332,7 @@ pub fn display(digits: &str) -> bool {
 fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
-fn adb_path() -> Option<PathBuf> {
+fn adb_path(verify: bool) -> Option<PathBuf> {
     let file = if cfg!(windows) { "adb.exe" } else { "adb" };
     let mut dirs: Vec<_> = ["ANDROID_SDK_ROOT", "ANDROID_HOME"]
         .iter()
@@ -343,6 +352,7 @@ fn adb_path() -> Option<PathBuf> {
         .filter(|d| d.is_absolute())
         .map(|d| d.join(file))
         .find(|p| p.is_file())
+        .or_else(|| platform_tools::cached(verify))
 }
 fn port(v: &Value) -> Result<u16> {
     v.as_u64()
@@ -351,7 +361,7 @@ fn port(v: &Value) -> Result<u16> {
         .ok_or(INVALID)
 }
 fn adb(cmd: &str, target: &str, pin: Option<&[u8]>) -> Result<String> {
-    let mut child = Command::new(adb_path().ok_or("adb-missing")?)
+    let mut child = Command::new(adb_path(true).ok_or("adb-missing")?)
         .env_remove("ADB_SERVER_SOCKET")
         .env_remove("ADB_SERVER_PORT")
         .env_remove("ANDROID_ADB_SERVER_ADDRESS")
@@ -447,6 +457,12 @@ fn one(dir: &Path) -> Result<()> {
         let _ = io::stdin().read_exact(&mut [0]);
         std::process::exit(1)
     });
+    if action == "install-adb" {
+        if job["role"] != "host" || job["accepted"] != true {
+            return Err(INVALID);
+        }
+        return platform_tools::install();
+    }
     if action == "android" || action == "reconnect" {
         let pin = if action == "android" {
             Some(serde_json::from_value::<[u8; 6]>(input["pin"].take()).map_err(|_| INVALID)?)
@@ -466,7 +482,37 @@ fn one(dir: &Path) -> Result<()> {
             Err(NET)
         };
     }
-    if action != "pair"
+    if matches!(action, "local-pair" | "local-replace" | "test-wifi") {
+        if job["role"] != "host"
+            || job["profile"]["host"]["name"] != cfg.name
+            || job["profile"]["host"]["ip"] != cfg.ip.to_string()
+            || job["profile"]["device"] != job["device"]
+            || route_to(phone.lan, false).is_none_or(|(addr, _)| addr == cfg.ip)
+        {
+            return Err(BAD_ROUTE);
+        }
+        let profile = dir.join(format!("{id}.json"));
+        let network = zerotier::Options::wifi(profile.clone(), action == "local-replace");
+        if action != "test-wifi" {
+            DISPLAY
+                .set((id.to_string(), field(&job, "wrap")?.to_owned()))
+                .map_err(|_| INVALID)?;
+        }
+        device::own_whole(&profile, job["profile"].to_string().as_bytes()).map_err(|_| STORAGE)?;
+        let result = if action == "test-wifi" {
+            network
+                .load(zerotier::Role::Local)
+                .map_err(|_| BAD_ROUTE)
+                .and_then(|_| device::check_wifi(&phone.name, phone.ip, phone.lan).map_err(|_| NET))
+        } else {
+            crate::hold::here(&phone.name, Some(phone.name.clone()), false, network)
+                .map(|_| ())
+                .map_err(|_| NET)
+        };
+        let _ = fs::remove_file(profile);
+        return result;
+    }
+    if !matches!(action, "pair" | "replace")
         || job["profile"]["relay"]["ip"] != cfg.server.to_string()
         || job["profile"]["device"] != job["device"]
     {
@@ -477,16 +523,19 @@ fn one(dir: &Path) -> Result<()> {
         "near" => Side::Near,
         _ => return Err(INVALID),
     };
+    let profile = dir.join(format!("{id}.json"));
+    let mut network = zerotier::Options::session(profile.clone(), dir.join("worker.key"));
+    network.replace = action == "replace";
+    if network.replace
+        && (!matches!(side, Side::Host) || job["profile"]["host"]["name"] != cfg.name)
+    {
+        return Err(INVALID);
+    }
     DISPLAY
         .set((id.to_string(), field(&job, "wrap")?.to_owned()))
         .map_err(|_| INVALID)?;
-    let profile = dir.join(format!("{id}.json"));
     device::own_whole(&profile, job["profile"].to_string().as_bytes()).map_err(|_| STORAGE)?;
-    let result = crate::start_session(
-        side,
-        zerotier::Options::session(profile.clone(), dir.join("worker.key")),
-        false,
-    );
+    let result = crate::start_session(side, network, false);
     let _ = fs::remove_file(profile);
     result.map(|_| ()).map_err(|_| NET)
 }
@@ -548,7 +597,10 @@ fn launch(dir: &Path, worker: &mut Agent, job: &Value) -> Result<Running> {
     thread::spawn(move || {
         for line in BufReader::new(out.take(8192)).lines().map_while(|r| r.ok()) {
             if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                if matches!(value["stage"].as_str(), Some("sealed" | "ready" | "paired")) {
+                if matches!(
+                    value["stage"].as_str(),
+                    Some("sealed" | "ready" | "paired" | "contact")
+                ) {
                     let _ = tx.send(value);
                 }
             }
@@ -694,23 +746,26 @@ fn trusted_origin(url: &str) -> Result<&str> {
     Ok(origin)
 }
 
-fn discover(url: &str) -> Result<Bootstrap> {
-    const FAILED: &str = "could not verify the dashboard URL; check HTTPS, VPN and WORKER_JOIN";
-    let origin = trusted_origin(url)?;
+fn https(timeout: Duration) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .unversioned_rustls_crypto_provider(std::sync::Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .build();
-    let client = ureq::Agent::config_builder()
+    ureq::Agent::config_builder()
         .tls_config(tls)
         .https_only(true)
         .proxy(None)
         .max_redirects(0)
         .max_response_header_size(16384)
-        .timeout_global(Some(Duration::from_secs(10)))
+        .timeout_global(Some(timeout))
         .build()
-        .new_agent();
+        .new_agent()
+}
+fn discover(url: &str) -> Result<Bootstrap> {
+    const FAILED: &str = "could not verify the dashboard URL; check HTTPS, VPN and WORKER_JOIN";
+    let origin = trusted_origin(url)?;
+    let client = https(Duration::from_secs(10));
     let mut reply = client
         .get(format!("{origin}/.well-known/roamrun"))
         .call()

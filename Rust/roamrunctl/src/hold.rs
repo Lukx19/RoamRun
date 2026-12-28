@@ -162,7 +162,14 @@ pub fn run(with: &str, name: Option<String>, sealed: bool, network: crate::zerot
         }
     };
     let me = short(&dns).to_string();
-    if let Some(name) = &name { device::free(name)?; }
+    let replacement = if network.replace {
+        let route = zt.as_ref().filter(|z| z.relay().is_some()).ok_or("replacement requires a dashboard session")?;
+        if sealed || name.as_deref() != Some(route.phone_name()) { return Err("invalid replacement target".into()); }
+        Some(device::Replacement::prepare(route.phone_name(), route.phone())?)
+    } else {
+        if let Some(name) = &name { device::free(name)?; }
+        None
+    };
     // Before the device is asked anything: a pairing made and then not kept would leave it paired with nothing here.
     let passphrase = if sealed { Some(secret::passphrase("the pairing", true)?) } else { None };
     let host = host_id()?;
@@ -177,7 +184,7 @@ pub fn run(with: &str, name: Option<String>, sealed: bool, network: crate::zerot
         link.send("device?")?;
         let said = link.read(LINE)?;
         let line = said.strip_prefix("device ").ok_or("expected device metadata")?;
-        return paired(link, with, &me, own, other.ip, line, name, passphrase.as_deref(), &host, &shown, Some(z))
+        return paired(link, with, &me, own, other.ip, line, name, passphrase.as_deref(), &host, &shown, Some(z), replacement.as_ref())
             .map_err(|why| match why { Stopped::Again(s) | Stopped::For(s) => s });
     }
     let listener = TcpListener::bind((own, wire::PORT)).map_err(|e| if e.kind() == std::io::ErrorKind::AddrInUse {
@@ -220,7 +227,7 @@ pub fn run(with: &str, name: Option<String>, sealed: bool, network: crate::zerot
         if link.send("device?").is_err() { continue }
         let Ok(said) = link.read(LINE) else { continue };
         let Some(line) = said.strip_prefix("device ") else { continue };
-        match paired(link, with, &me, own, other.ip, line, name.clone(), passphrase.as_deref(), &host, &shown, zt.as_ref()) {
+        match paired(link, with, &me, own, other.ip, line, name.clone(), passphrase.as_deref(), &host, &shown, zt.as_ref(), None) {
             Ok(said) => return Ok(said),
             Err(Stopped::Again(why)) if zt.is_none() && tried + 1 < TRIES => {
                 tried += 1;
@@ -233,7 +240,7 @@ pub fn run(with: &str, name: Option<String>, sealed: bool, network: crate::zerot
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paired(mut link: Wire, with: &str, me: &str, own: Ipv4Addr, only: Ipv4Addr, line: &str, name: Option<String>, passphrase: Option<&str>, host: &str, shown: &str, zt: Option<&crate::zerotier::Route>) -> Result<String, Stopped> {
+fn paired(mut link: Wire, with: &str, me: &str, own: Ipv4Addr, only: Ipv4Addr, line: &str, name: Option<String>, passphrase: Option<&str>, host: &str, shown: &str, zt: Option<&crate::zerotier::Route>, replacement: Option<&device::Replacement>) -> Result<String, Stopped> {
     let refuse = |link: &mut Wire, how: &str, why: String| -> Result<String, Stopped> { let _ = link.send(&format!("result failed {how}")); Err(Stopped::For(why)) };
     let Ok(sent) = lines::device(line) else { return refuse(&mut link, "failed", format!("{with} sent something that isn't a device")) };
     // Resolve only against local policy. Never take a device IP from the introducer.
@@ -248,7 +255,11 @@ fn paired(mut link: Wire, with: &str, me: &str, own: Ipv4Addr, only: Ipv4Addr, l
     // The app sends the name its owner gave the device; a file here is named as Tailscale names it.
     let name = name.unwrap_or_else(|| if sent.peer == ITSELF { filed(short(&there.dns)) } else { filed(&sent.name) });
     // "exists" where the name is taken; a name that can't be one here isn't that.
-    if let Err(why) = device::free(&name) { return refuse(&mut link, if why.contains("saved here already") { "exists" } else { "failed" }, why); }
+    let check = match replacement {
+        Some(old) => old.check(&name, there.ip),
+        None => device::free(&name),
+    };
+    if let Err(why) = check { return refuse(&mut link, if why.contains("saved here already") { "exists" } else { "failed" }, why); }
     let via_relay = zt.filter(|z| z.relay().is_some());
     let transport = match via_relay {
         Some(z) => {
@@ -311,7 +322,11 @@ fn paired(mut link: Wire, with: &str, me: &str, own: Ipv4Addr, only: Ipv4Addr, l
     // Tried before it is kept, over the tailnet as it will be used: one that doesn't open the device isn't kept.
     if let Some(z) = zt { z.check().map_err(Stopped::For)?; }
     note!("The device paired. Checking the direct connection before saving it: leave this running.");
-    match device::keep(&name, there.ip, sent.port, key, passphrase) {
+    let result = match replacement {
+        Some(old) => old.keep(&name, there.ip, sent.port, key),
+        None => device::keep(&name, there.ip, sent.port, key, passphrase),
+    };
+    match result {
         Ok(kept) => {
             let _ = link.send("result done on");
             Ok(format!("Paired with {} as “{shown}”, and it connects. {kept}\nTo withdraw it: `roamrunctl devices remove {name}`, and remove “{shown}” on the device, in that list.", sent.name))
@@ -339,7 +354,12 @@ pub fn here(to: &str, name: Option<String>, sealed: bool, network: crate::zeroti
         Err(_) => return Err(format!("this machine has no address on {}'s network: to pair here it has to be on the device's Wi‑Fi. From elsewhere: roamrunctl pair control --with <a machine on its Wi‑Fi>", device.dns)),
     };
     let name = name.unwrap_or_else(|| filed(short(&device.dns)));
-    device::free(&name)?;
+    let replacement = if network.replace {
+        Some(device::Replacement::prepare(&name, device.ip)?)
+    } else {
+        device::free(&name)?;
+        None
+    };
     // Before the device is asked anything: a pairing made and then not kept would leave it paired with nothing here.
     let passphrase = if sealed { Some(secret::passphrase("the pairing", true)?) } else { None };
     let host = host_id()?;
@@ -350,6 +370,7 @@ pub fn here(to: &str, name: Option<String>, sealed: bool, network: crate::zeroti
     let identifier = read.txt.get("identifier").cloned().ok_or("the pairing announces no identifier")?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let announcement = crate::announce::start(&format!("{}.local.", crate::HOST_SERVICE), &identifier, local, read.port, &read.txt)?;
+    crate::worker::ready();
     say(&format!("Announced “{shown}” on {local} (TCP port {}, which {lan} has to be let in on); only {} is taken. On the device: Settings › Privacy & Security › Developer Mode › “{shown}”, and type the code that shows here. 7 minutes at most; Ctrl-C gives up.", read.port, device.dns));
     let pairing = Arc::new(pairing);
     let (told, waits) = waiting(&pairing);
@@ -361,9 +382,11 @@ pub fn here(to: &str, name: Option<String>, sealed: bool, network: crate::zeroti
             Err(why) => Err(why),
             Ok(mut stopped) => loop {
                 match told.try_recv() {
-                    Ok(Told::Code(digits)) => say(&format!("Code: {digits}")),
+                    Ok(Told::Code(digits)) => {
+                        if !crate::worker::display(&digits) { say(&format!("Code: {digits}")); }
+                    }
                     Ok(Told::Line(line)) => {
-                        came = came || from_the_device(&line);
+                        if !came && from_the_device(&line) { came = true; crate::worker::contact(); }
                         say(&format!("Pairing: {line}"));
                         continue;
                     }
@@ -393,7 +416,12 @@ pub fn here(to: &str, name: Option<String>, sealed: bool, network: crate::zeroti
     // Tried before it is kept, over the tailnet as it will be used.
     if let Some(z) = zt { z.check()?; }
     say("The device paired. Checking the direct connection before saving it: leave this running.");
-    match device::keep(&name, device.ip, 49152, key, passphrase.as_deref()) {
+    let result = if crate::worker::dashboard_pairing() {
+        device::keep_wifi(&name, device.ip, lan, key, replacement.as_ref())
+    } else {
+        device::keep(&name, device.ip, 49152, key, passphrase.as_deref())
+    };
+    match result {
         Ok(kept) => Ok(format!("Paired with {} as “{shown}”, and it connects. {kept}\nTo withdraw it: `roamrunctl devices remove {name}`, and remove “{shown}” on the device, in that list.", device.dns)),
         Err(why) => Err(format!("paired, but not kept here ({why}): remove “{shown}” on the device, in that list, and run this again (this machine is {me})")),
     }

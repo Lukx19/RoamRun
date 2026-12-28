@@ -13,7 +13,7 @@ flowchart LR
   W -->|Direct connection| P[Phone]
 ```
 
-Workers connect out. They need no new inbound TCP port. If you already have a dashboard address, skip server setup.
+Workers contact the server outbound. Only direct Wi-Fi pairing opens a temporary listener on the selected computer. If you already have a dashboard address, skip server setup.
 
 ## Enroll a computer
 
@@ -47,29 +47,34 @@ Workers connect out. They need no new inbound TCP port. If you already have a da
 
 ## iPhone
 
-**Already paired?** Choose **Test direct connection**. No nearby helper is needed.
+Choose **iPhone → Computer**. The selected computer keeps the pairing.
 
-For first pairing, enroll a second Windows PC or Mac on the phone’s Wi-Fi for [Bonjour discovery](zerotier.md#first-introduction-to-a-remote-worker). The iPhone reaches the server, which forwards pairing traffic to the chosen worker. Discovery over VPN is experimental.
+| Where is that computer? | Choose under **Discovery computer** |
+| --- | --- |
+| On the iPhone’s Wi-Fi | **This computer · Wi-Fi**. No helper needed. |
+| Elsewhere | A [second worker](zerotier.md#first-introduction-to-a-remote-worker) on the iPhone’s Wi-Fi. Connect the phone to the VPN so it can reach the server. |
 
-1. Unlock the iPhone. Enable Wi-Fi, VPN and **Settings → Privacy & Security → Developer Mode**.
-2. On another screen choose **iPhone → Computer → Pair an iPhone**.
-3. Enter the phone’s Wi-Fi IPv4. Choose **Update Wi-Fi address → Nearby computer → Start iPhone pairing**.
-4. At **Ready on Wi-Fi**, select the advertised computer in Developer Mode. In the original dashboard tab, choose **Show code once**. Enter it on the iPhone and wait for **Connection verified**.
+1. Unlock the iPhone and open **Settings → Privacy & Security → Developer Mode**.
+2. On another screen, expand **Pair an iPhone** or **Replace pairing**.
+3. Check the phone’s Wi-Fi IPv4. If it changed, choose **Update Wi-Fi address**. Select the discovery computer.
+4. Choose **Start Wi-Fi pairing**, **Start iPhone pairing** or **Replace pairing**.
+5. At **Ready on Wi-Fi**, select the advertised computer on the iPhone. Choose **Show code once** in the original dashboard tab. Enter it on the phone and wait for **Connection verified**.
 
-<details>
-<summary>Start fresh on iPhone</summary>
+**Test an existing pairing** · Use **Test Wi-Fi connection** nearby or **Test VPN connection** remotely. Each test connects directly from the selected computer. A saved record alone does not confirm reachability.
 
-- Run `roamrunctl devices` on the owning computer. Verify the alias before deleting its record. For example, `roamrunctl devices remove iphone` deletes the alias `iphone`.
-- In Developer Mode, remove only the matching computer if no other pairing shares it. Preserve Xcode trust.
-- From the extracted folder use `.\\roamrunctl.exe` on Windows or `./roamrunctl` on Mac.
+**Replace pairing** · No deletion or worker revocation is needed. The worker verifies the new connection before saving it and keeps a private `*.bak` copy beside the old record. Protect backups like keys. The iPhone may replace its trust during pairing, so an old file alone may no longer work. Locked, mismatched and unreadable records require local review.
 
-</details>
+Direct Wi-Fi pairing accepts only the configured phone on a temporary local TCP port. Close the round when finished. No firewall rules are added. Wi-Fi verification leaves the configured VPN address available for remote use.
 
 ## Android
 
 **Already paired?** Check the connection port and choose **Reconnect paired phone**.
 
-Use Android 11+ and a worker with [SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools). Look for **ADB available**. Android pairs directly with the worker.
+Use Android 11+ and look for **ADB available**. Android pairs directly with the worker.
+
+- **Already installed** · RoamRun uses the local SDK or ADB on the worker’s PATH.
+- **Missing on Windows or Mac** · Review [Google’s terms](https://developer.android.com/tools/releases/platform-tools), accept them and select **Download and use ADB** before requesting a phone code. The worker downloads Platform-Tools 37.0.3 directly from Google, checks the archive and program hashes, and caches the tools privately. No admin access or PATH changes.
+- **Offline or Linux** · Install Platform-Tools locally and restart the worker if its PATH changed.
 
 1. Enable **Developer options → Wireless debugging**. Note the IP and **connection port**.
 2. In the dashboard choose **Android → Computer → Same Wi-Fi**. Enter those values.

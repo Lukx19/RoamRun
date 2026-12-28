@@ -25,7 +25,10 @@ function advert(){
  return joinB([0,0,132,0,0,0,0,4,0,0,0,0],rr(service,12,name(title)),rr(title,33,joinB([0,0,0,0],u16(49152),name(alias))),
  rr(title,16,joinB(...fields.map(f=>joinB([f.length],f)))),rr(alias,1,[192,168,22,3]))
 }
-test('real workers and synthetic Apple callback on isolated interfaces',{timeout:50000},async t=>{
+for(const action of ['pair','replace','local-pair','local-replace'])test('isolated Apple callback · '+action,{timeout:50000},async t=>{
+ const local=action.startsWith('local-'),replace=action.endsWith('replace')
+ const host=local?'near':'desk'
+ const original=JSON.stringify({name:'phone',ip:'10.77.0.4',v:1,port:49152,pairing:'synthetic'})
  const dir=mkdtempSync(join(tmpdir(),'rr-apple-'))
  t.after(()=>rmSync(dir,{recursive:true,force:true}))
  const binary=resolve(process.env.RR_WORKER)
@@ -47,9 +50,14 @@ test('real workers and synthetic Apple callback on isolated interfaces',{timeout
     await wait(()=>computer().pending,'no enrollment received')
     c.owner({action:'approve',name,fingerprint:computer().pending})
     assert.equal((await once(setup,'exit'))[0],0)
+    if(replace&&name===host){
+       const folder=join(env.XDG_CONFIG_HOME,'roamrunctl','devices')
+       mkdirSync(folder,{recursive:true})
+       writeFileSync(join(folder,'phone.json'),original,{mode:0o600})
+    }
     const p=run(binary,'worker','run')
     t.after(()=>p.kill())
-    await wait(()=>computer().online&&computer().saved==='missing','worker did not check in')
+    await wait(()=>computer().online&&computer().saved===(replace&&name===host?'saved':'missing'),'worker did not check in')
  }
  await Promise.all([enroll(process.env.MACHINE,'desk'),enroll(process.env.NEAR,'near')])
  assert.deepEqual(owner().computers.map(x=>x.near),[false,true])
@@ -59,16 +67,22 @@ test('real workers and synthetic Apple callback on isolated interfaces',{timeout
  sock.addMembership('224.0.0.251','192.168.22.3');sock.setMulticastTTL(255)
  const repeat=setInterval(()=>sock.send(advert(),5353,'224.0.0.251'),300)
  t.after(()=>{clearInterval(repeat);sock.close()})
- let discovered=false
+ let discovered=false,port=41830
  sock.on('message',(packet,info)=>{
-   if(info.address==='192.168.22.2'&&packet.includes('_remotepairing-pairable-host')&&packet.includes(Buffer.from([10,77,0,1]))&&packet.includes(u16(41830)))discovered=true
+   if(info.address!=='192.168.22.2'||!packet.includes('_remotepairing-pairable-host'))return
+   if(local){
+     const srv=packet.indexOf(Buffer.from([0,33,128,1]))
+     if(srv<0||!packet.includes(Buffer.from([192,168,22,2])))return
+     port=packet.readUInt16BE(srv+14)
+     discovered=port>0&&port!==41830
+   }else discovered=packet.includes(Buffer.from([10,77,0,1]))&&packet.includes(u16(41830))
  })
  const key=boxKey(),job=id()
- c.owner({action:'pair',id:job,host:'desk',near:'auto',wrap:key.wrap,claim:hash('tab')})
+ c.owner({action,id:job,host,near:local?host:'auto',wrap:key.wrap,claim:hash('tab')})
  await wait(()=>owner().attempt.phase==='ready'||!owner().attempt.active,'missing ready event')
  assert.equal(owner().attempt.phase,'ready')
  await wait(()=>discovered,'no matching Wi-Fi announcement')
- const phone=connect({host:policy.relay.ip,port:41830,localAddress:policy.device.ip})
+ const phone=connect({host:local?'192.168.22.2':policy.relay.ip,port,localAddress:local?policy.device.lan:policy.device.ip})
  phone.on('error',()=>{})
  t.after(()=>phone.destroy());await once(phone,'connect')
  function frame(obj){const body=JSON.stringify({message:{plain:{_0:obj}}});return joinB('RPPairing',u16(body.length),body)}
@@ -78,4 +92,5 @@ test('real workers and synthetic Apple callback on isolated interfaces',{timeout
  assert(/^[0-9]{6}$/.test(key.open(sealed.box,job)))
  c.owner({action:'cancel',id:job})
  assert(owner().review)
+ if(replace)assert.equal(readFileSync(join(dir,host,'.config','roamrunctl','devices','phone.json'),'utf8'),original)
 })

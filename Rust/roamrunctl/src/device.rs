@@ -9,6 +9,8 @@ use roamrun_device::safe::Device;
 use serde::{Deserialize, Serialize};
 
 use crate::Command;
+mod replacement;
+pub(crate) use replacement::Replacement;
 
 #[derive(Subcommand)]
 pub enum Devices {
@@ -447,6 +449,29 @@ pub fn keep(name: &str, ip: std::net::Ipv4Addr, port: u16, pairing: &str, passph
         Some(_) => format!("Its pairing is kept under the passphrase, in {}.", path.display()),
         None => format!("The key is {}, as it is: whoever can read it and reach the device can see and operate it.", path.display()),
     })
+}
+
+// Probe the direct LAN endpoint, retaining the configured VPN address for remote use.
+pub fn check_wifi(name: &str, ip: std::net::Ipv4Addr, lan: std::net::Ipv4Addr) -> Result<(), String> {
+    let Some((path, false)) = kept(name)? else { return Err("missing local pairing".into()) };
+    let (mut saved, _) = read(name, &path, false)?;
+    if saved.signer.is_some() || saved.ip != ip.to_string() { return Err("unexpected pairing target".into()); }
+    saved.ip = lan.to_string();
+    open(&saved).map(drop)
+}
+
+pub fn keep_wifi(name: &str, ip: std::net::Ipv4Addr, lan: std::net::Ipv4Addr, key: &str, old: Option<&Replacement>) -> Result<String, String> {
+    let candidate = |address: std::net::Ipv4Addr| Saved {
+        v: 1, name: name.into(), ip: address.to_string(), port: PORTS.start, pairing: key.into(), signer: None,
+    };
+    let verify = || open(&candidate(lan)).map(drop);
+    if let Some(old) = old {
+        old.verify_and_save(name, ip, PORTS.start, key, |_| verify())?;
+    } else {
+        verify()?;
+        save(&candidate(ip), None)?;
+    }
+    Ok("Wi-Fi connection verified and pairing saved.".into())
 }
 
 /// A saved device as another machine is told of it: without its key (any key stands in its place).

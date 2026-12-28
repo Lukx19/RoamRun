@@ -138,6 +138,7 @@ impl Lab {
             let online=self.online(n,t);
             json!({"name":n,"enrolled":self.store.db.accounts.contains_key(n),"online":online,
                 "awaitingCode":self.codes.waiting(n),"pending":offer["request"]["fingerprint"],"platform":r["platform"].as_str().or(offer["request"]["platform"].as_str()),
+                "canLocal":r["canLocal"]==true,"canReplace":r["canReplace"]==true,"canInstall":r["canInstall"]==true,
                 "arch":r["arch"],"revision":r["revision"],"adb":r["adb"]==true,"saved":r["saved"],
                 "near":online&&r["near"]==true,"wrap":online.then_some(&r["wrap"]),"last":r["last"],"android":self.store.db.android.get(n)})
         }).collect();
@@ -202,8 +203,11 @@ impl Lab {
             "lookup" => &["pin"],
             "confirm" => &["name", "ticket"],
             "approve" => &["name", "fingerprint"],
-            "pair" => &["host", "id", "wrap", "claim", "near"],
-            "test" => &["host", "id"],
+            "pair" | "replace" | "local-pair" | "local-replace" => {
+                &["host", "id", "wrap", "claim", "near"]
+            }
+            "test" | "test-wifi" => &["host", "id"],
+            "install-adb" => &["host", "id", "accepted"],
             "android" => &[
                 "host", "id", "address", "connect", "overlay", "pair", "wrap", "box",
             ],
@@ -281,9 +285,18 @@ impl Lab {
         }
         let h = &self.live[host];
         let until = t + 30000;
+        let replacing = matches!(action, "replace" | "local-replace");
+        let local_pair = matches!(action, "local-pair" | "local-replace");
         let mut a = Attempt {
             id: id.clone(),
-            action: action.into(),
+            action: if local_pair {
+                "local-pair"
+            } else if replacing {
+                "pair"
+            } else {
+                action
+            }
+            .into(),
             host: host.into(),
             near: None,
             phase: "starting",
@@ -302,13 +315,43 @@ impl Lab {
         };
         let mut job =
             json!({"id":id,"action":action,"until":until,"role":"host","device":self.phone()});
+        let row = |p: &registry::Peer| json!({"name":p.name,"ip":p.ip,"interface":self.live[&p.name]["interface"],"public":self.store.db.accounts[&p.name]});
+        if matches!(action, "pair" | "replace" | "local-pair" | "local-replace") {
+            if replacing {
+                require(h["canReplace"] == true && h["saved"] == "saved")?;
+            } else if h["saved"] != "missing" {
+                return Err("already-saved");
+            }
+            require(wrap(&d["wrap"]) && hex(field(d, "claim")?, 64))?;
+            a.end = t + 420000;
+            a.claim = field(d, "claim")?.into();
+            job["wrap"] = d["wrap"].clone();
+        }
         match action {
-            "pair" => {
-                if h["saved"] != "missing" {
-                    return Err("already-saved");
+            "install-adb" => {
+                require(
+                    d["accepted"] == true
+                        && h["canInstall"] == true
+                        && h["adb"] == false
+                        && matches!(h["platform"].as_str(), Some("windows" | "macos")),
+                )?;
+                job = json!({"action":action,"id":id,"until":until,"role":"host","accepted":true});
+            }
+            "local-pair" | "local-replace" | "test-wifi" => {
+                require(h["canLocal"] == true && h["near"] == true)?;
+                if local_pair {
+                    require(d["near"] == host)?;
+                } else {
+                    require(h["saved"] == "saved")?;
                 }
-                require(wrap(&d["wrap"]) && hex(field(d, "claim")?, 64))?;
-                let row = |p: &registry::Peer| json!({"name":p.name,"ip":p.ip,"interface":self.live[&p.name]["interface"],"public":self.store.db.accounts[&p.name]});
+                let owner = self
+                    .policy
+                    .computers()
+                    .find(|p| p.name == host)
+                    .ok_or(DENY)?;
+                job["profile"] = json!({"host":row(owner),"device":self.phone()});
+            }
+            "pair" | "replace" => {
                 let near = self
                     .policy
                     .computers()
@@ -326,12 +369,10 @@ impl Lab {
                     .find(|p| p.name == host)
                     .ok_or(DENY)?;
                 a.near = Some(near.name.clone());
-                a.end = t + 420000;
-                a.claim = field(d, "claim")?.into();
                 job["profile"] = json!({"host":row(owner),"introducer":row(near),"device":self.phone(),"relay":self.policy.relay});
-                job["wrap"] = d["wrap"].clone();
                 let mut second = job.clone();
                 second["role"] = json!("near");
+                second["action"] = json!("pair");
                 a.jobs.insert(near.name.clone(), second);
             }
             "test" => {
@@ -392,21 +433,38 @@ impl Lab {
             return;
         };
         let host = name == a.host;
+        let local = host && a.action == "local-pair";
+        if local && matches!(e["stage"].as_str(), Some("contact" | "sealed")) {
+            a.contact = true;
+            a.phase = "contact";
+        }
         match e["stage"].as_str() {
             Some("failed") if host || !a.contact => {
                 let phase = if a.contact { "review" } else { "failed" };
                 self.finish(phase, t)
             }
-            Some("done") if host && (a.action != "pair" || a.contact) => {
+            Some("done") if host && a.action == "install-adb" => self.finish(
+                if self.live[name]["adb"] == true {
+                    "installed"
+                } else {
+                    "failed"
+                },
+                t,
+            ),
+            Some("done") if host && (!(a.action == "pair" || local) || a.contact) => {
                 self.finish("connected", t)
             }
-            Some("ready") if !host && !a.contact => a.phase = "ready",
+            Some("ready") if (!host || local) && !a.contact => a.phase = "ready",
             Some("paired") if host && a.action == "android" => {
                 a.paired = true;
                 a.phase = "checking"
             }
             Some("sealed")
-                if host && a.action == "pair" && a.contact && !a.sealed && valid_box(&e["box"]) =>
+                if host
+                    && (a.action == "pair" || local)
+                    && a.contact
+                    && !a.sealed
+                    && valid_box(&e["box"]) =>
             {
                 a.sealed = true;
                 a.offer = Some(json!({"box":e["box"],"until":t+60000}));
