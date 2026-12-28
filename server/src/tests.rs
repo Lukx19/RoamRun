@@ -395,3 +395,49 @@ fn adb_setup_needs_consent_and_no_phone_or_url() {
     l.update("desk", &json!({"id":ID,"stage":"done"}), T);
     assert_eq!(l.current.unwrap().phase, "installed");
 }
+
+#[test]
+fn forwarding_requires_both_capabilities_and_only_host_can_certify_early_close() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    enroll(&mut l);
+    let req = pairing_job("forward-replace", "near");
+    l.live.get_mut("desk").unwrap()["canReplace"] = json!(true);
+    let mut near = l.live["desk"].clone();
+    near["near"] = json!(true);
+    l.live.insert("near".into(), near);
+    l.store.db.accounts.insert(
+        "near".into(),
+        B64.encode(SigningKey::from_bytes(&[2; 32]).verifying_key().as_bytes()),
+    );
+    assert!(l.owner(req.clone(), T).is_err());
+    l.live.get_mut("desk").unwrap()["canForward"] = json!(true);
+    assert!(l.owner(req.clone(), T).is_err());
+    l.live.get_mut("near").unwrap()["canForward"] = json!(true);
+    l.owner(req.clone(), T).unwrap();
+    let a = l.current.as_mut().unwrap();
+    assert!(a.forward);
+    assert_eq!(a.jobs.remove("desk").unwrap()["action"], "forward-replace");
+    assert_eq!(a.jobs.remove("near").unwrap()["action"], "forward");
+    a.contact = true;
+    a.phase = "contact";
+    let closed = json!({"id":ID,"stage":"before-pin-closed"});
+    l.update("near", &closed, T);
+    assert!(l.active().is_some());
+    l.update("desk", &closed, T);
+    assert!(l.active().is_none());
+    assert!(l.store.db.pending.is_none());
+    assert_eq!(l.owner(req.clone(), T).unwrap_err(), "duplicate");
+    let mut next = req;
+    next["id"] = json!("d".repeat(32));
+    l.owner(next, T).unwrap();
+    let a = l.current.as_mut().unwrap();
+    a.jobs.clear();
+    a.contact = true;
+    let id = a.id.clone();
+    l.update("desk",&json!({"id":id,"stage":"sealed","box":{"pub":B64.encode([4;65]),"iv":B64.encode([0;12]),"data":B64.encode([0;22])}}),T);
+    l.update("desk", &json!({"id":id,"stage":"before-pin-closed"}), T);
+    assert_eq!(l.active().unwrap().phase, "code");
+    l.update("desk", &json!({"id":id,"stage":"failed"}), T);
+    assert!(l.store.db.pending.is_some());
+}

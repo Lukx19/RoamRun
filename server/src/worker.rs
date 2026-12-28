@@ -142,6 +142,13 @@ impl Lab {
                     1 => !a.control && a.host == name,
                     2 => !a.control && a.near.as_deref() == Some(name),
                     3 => a.control && !a.contact && a.host == name,
+                    5 => {
+                        a.forward
+                            && a.control
+                            && !a.contact
+                            && a.near.as_deref() == Some(name)
+                            && a.slots.contains_key(&3)
+                    }
                     _ => false,
                 },
         )?;
@@ -158,7 +165,7 @@ pub async fn accept(mut s: TcpStream, ip: Ipv4Addr, state: State) -> Res<()> {
             let a = lab
                 .current
                 .as_mut()
-                .filter(|a| a.running() && a.action == "pair" && !a.contact)
+                .filter(|a| a.running() && a.action == "pair" && !a.forward && !a.contact)
                 .ok_or(DENY)?;
             let other = a.slots.remove(&3).ok_or(DENY)?;
             a.contact = true;
@@ -212,6 +219,14 @@ pub async fn accept(mut s: TcpStream, ip: Ipv4Addr, state: State) -> Res<()> {
     require(Some(&lab.allowed_slot(&name, role)?.id) == round.as_ref())?;
     let a = lab.current.as_mut().ok_or(DENY)?;
     require(s.try_write(&[1]).ok() == Some(1))?;
+    if role == 5 {
+        let other = a.slots.remove(&3).ok_or(DENY)?;
+        a.contact = true;
+        a.phase = "contact";
+        a.reason = None;
+        bridge(other, s, false, a.stop.subscribe());
+        return Ok(());
+    }
     a.slots.insert(role, s);
     if a.slots.contains_key(&1) && a.slots.contains_key(&2) {
         a.control = true;

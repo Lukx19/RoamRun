@@ -21,6 +21,8 @@ pub struct Attempt {
     pub jobs: HashMap<String, Value>,
     pub phase: &'static str,
     pub contact: bool,
+    pub forward: bool,
+    pub reason: Option<&'static str>,
     pub slots: HashMap<u8, TcpStream>,
     pub control: bool,
     pub stop: watch::Sender<bool>,
@@ -138,12 +140,12 @@ impl Lab {
             let online=self.online(n,t);
             json!({"name":n,"enrolled":self.store.db.accounts.contains_key(n),"online":online,
                 "awaitingCode":self.codes.waiting(n),"pending":offer["request"]["fingerprint"],"platform":r["platform"].as_str().or(offer["request"]["platform"].as_str()),
-                "canLocal":r["canLocal"]==true,"canReplace":r["canReplace"]==true,"canInstall":r["canInstall"]==true,
+                "canLocal":r["canLocal"]==true,"canForward":r["canForward"]==true,"canReplace":r["canReplace"]==true,"canInstall":r["canInstall"]==true,
                 "arch":r["arch"],"revision":r["revision"],"adb":r["adb"]==true,"saved":r["saved"],
                 "near":online&&r["near"]==true,"wrap":online.then_some(&r["wrap"]),"last":r["last"],"android":self.store.db.android.get(n)})
         }).collect();
         let attempt=self.current.as_ref().map(|a|json!({"id":a.id,"action":a.action,"host":a.host,"near":a.near,
-            "phase":a.phase,"active":a.running(),"ends":a.end,"code":a.offer.is_some(),"paired":a.paired}));
+            "phase":a.phase,"forward":a.forward,"reason":a.reason,"active":a.running(),"ends":a.end,"code":a.offer.is_some(),"paired":a.paired}));
         json!({"computers":computers,"device":self.phone(),"attempt":attempt,"review":self.store.db.pending.is_some()&&self.active().is_none()})
     }
     fn enroll(&mut self, action: &str, d: &Value, t: u64) -> Res<Option<Value>> {
@@ -203,7 +205,7 @@ impl Lab {
             "lookup" => &["pin"],
             "confirm" => &["name", "ticket"],
             "approve" => &["name", "fingerprint"],
-            "pair" | "replace" | "local-pair" | "local-replace" => {
+            "pair" | "replace" | "forward" | "forward-replace" | "local-pair" | "local-replace" => {
                 &["host", "id", "wrap", "claim", "near"]
             }
             "test" | "test-wifi" => &["host", "id"],
@@ -285,13 +287,14 @@ impl Lab {
         }
         let h = &self.live[host];
         let until = t + 30000;
-        let replacing = matches!(action, "replace" | "local-replace");
+        let replacing = matches!(action, "replace" | "local-replace" | "forward-replace");
+        let forward = matches!(action, "forward" | "forward-replace");
         let local_pair = matches!(action, "local-pair" | "local-replace");
         let mut a = Attempt {
             id: id.clone(),
             action: if local_pair {
                 "local-pair"
-            } else if replacing {
+            } else if replacing || forward {
                 "pair"
             } else {
                 action
@@ -306,6 +309,8 @@ impl Lab {
             paired: false,
             control: false,
             contact: false,
+            forward,
+            reason: None,
             claim: String::new(),
             offer: None,
             android: None,
@@ -316,7 +321,10 @@ impl Lab {
         let mut job =
             json!({"id":id,"action":action,"until":until,"role":"host","device":self.phone()});
         let row = |p: &registry::Peer| json!({"name":p.name,"ip":p.ip,"interface":self.live[&p.name]["interface"],"public":self.store.db.accounts[&p.name]});
-        if matches!(action, "pair" | "replace" | "local-pair" | "local-replace") {
+        if matches!(
+            action,
+            "pair" | "replace" | "forward" | "forward-replace" | "local-pair" | "local-replace"
+        ) {
             if replacing {
                 require(h["canReplace"] == true && h["saved"] == "saved")?;
             } else if h["saved"] != "missing" {
@@ -351,7 +359,8 @@ impl Lab {
                     .ok_or(DENY)?;
                 job["profile"] = json!({"host":row(owner),"device":self.phone()});
             }
-            "pair" | "replace" => {
+            "pair" | "replace" | "forward" | "forward-replace" => {
+                require(!forward || h["canForward"] == true)?;
                 let near = self
                     .policy
                     .computers()
@@ -360,6 +369,7 @@ impl Lab {
                             && (d["near"] == "auto" || d["near"] == p.name)
                             && self.online(&p.name, t)
                             && self.live[&p.name]["near"] == true
+                            && (!forward || self.live[&p.name]["canForward"] == true)
                             && self.store.db.accounts.contains_key(&p.name)
                     })
                     .ok_or("no-nearby")?;
@@ -372,7 +382,7 @@ impl Lab {
                 job["profile"] = json!({"host":row(owner),"introducer":row(near),"device":self.phone(),"relay":self.policy.relay});
                 let mut second = job.clone();
                 second["role"] = json!("near");
-                second["action"] = json!("pair");
+                second["action"] = json!(if forward { "forward" } else { "pair" });
                 a.jobs.insert(near.name.clone(), second);
             }
             "test" => {
@@ -434,12 +444,56 @@ impl Lab {
         };
         let host = name == a.host;
         let local = host && a.action == "local-pair";
-        if local && matches!(e["stage"].as_str(), Some("contact" | "sealed")) {
+        if local && !a.contact && matches!(e["stage"].as_str(), Some("contact" | "sealed")) {
+            a.reason = None;
             a.contact = true;
             a.phase = "contact";
         }
+        let apple = a.action == "pair" || local;
+        let listener = local || (a.forward && !host);
         match e["stage"].as_str() {
+            Some("wrong-source") if listener && !a.contact => a.reason = Some("wrong-source"),
+            Some(stage)
+                if listener
+                    && !a.contact
+                    && matches!(
+                        stage,
+                        "listener-failed" | "bonjour-failed" | "relay-failed" | "route-failed"
+                    ) =>
+            {
+                a.reason = Some(match stage {
+                    "listener-failed" => "listener-failed",
+                    "bonjour-failed" => "bonjour-failed",
+                    "relay-failed" => "relay-failed",
+                    _ => "route-failed",
+                });
+                self.finish("failed", t);
+            }
+            // Only the owning worker has the Apple handshake state. The
+            // introducer losing its stream is never proof of a safe retry.
+            Some(stage @ ("before-pin-closed" | "before-pin-timeout"))
+                if host && apple && !a.sealed && a.phase != "verifying" =>
+            {
+                a.reason = Some(if stage == "before-pin-closed" {
+                    "before-pin-closed"
+                } else {
+                    "before-pin-timeout"
+                });
+                self.finish("failed", t)
+            }
+            Some("display-failed") if host && apple => {
+                a.reason = Some("display-failed");
+                self.finish("review", t);
+            }
+            Some("verifying") if host && apple && a.contact => {
+                a.offer = None;
+                a.phase = "verifying";
+            }
+
             Some("failed") if host || !a.contact => {
+                if a.phase == "verifying" {
+                    a.reason = Some("verify-failed");
+                }
                 let phase = if a.contact { "review" } else { "failed" };
                 self.finish(phase, t)
             }

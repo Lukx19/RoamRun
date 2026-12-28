@@ -39,6 +39,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){clearCode(
 window.addEventListener('pagehide',()=>{privacy();display=null})
 async function request(data){
  const r=await fetch('/api',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',referrerPolicy:'same-origin',headers:{'Content-Type':'application/json','X-RoamRun':'1'},body:JSON.stringify(data),signal:AbortSignal.timeout(6000)})
+ if(r.status===401||r.status===403){privacy();display=null;throw Error(lost)}
  const j=await r.json()
  if(!r.ok)throw Error(errors[j.error]||lost)
  return j
@@ -65,10 +66,12 @@ function controls(){
  if(owner!==h?.name){$('near').value='';delete $('near').dataset.key;$('terms').checked=false}
  options('near',choices)
  const here=$('near').value===':self'
+ const forward=!!(h?.canForward&&candidates.find(c=>c.name===$('near').value)?.canForward)
  const changed=$('lan').value!==state?.device.lan
  text('nearHint',changed?'Update the Wi-Fi address to check available computers.':
    here?'This computer will advertise on Wi-Fi and accept only the configured phone during pairing.':
-   candidates.length?label($('near').value)+' advertises on Wi-Fi. The iPhone must reach the server over VPN.':
+   forward?label($('near').value)+' accepts the configured iPhone on Wi-Fi only for this attempt. '+label(h.name)+' receives the pairing through the coordinator and saves it locally.':
+   candidates.length?'Update both workers to use Wi-Fi forwarding.':
    h?.near&&!h.canLocal?'Update the selected worker to pair directly on Wi-Fi.':'Check the iPhone’s Wi-Fi address and keep a worker on the same network.')
  const apple=mode==='ios', saved=apple&&h?.saved==='saved', ready=h?.online&&(apple?saved:h.adb)
  const phone=apple?label(state?.device?.name||'iphone'):'Android'
@@ -93,7 +96,7 @@ function controls(){
  $('host').disabled=$('near').disabled=$('lan').disabled=!!stop
  const reason=state?.review?'Check both devices before starting another round.':active?'Finish the current operation first.':
    !h?.online?'Choose an online computer.':changed?'Save the updated Wi-Fi address first.':
-   !choices[0][0]?'A discovery computer is required.':saved&&!h.canReplace?'Update the selected worker to replace a pairing.':
+   !choices[0][0]?'A discovery computer is required.':!here&&!forward?'Update both workers to use Wi-Fi forwarding.':saved&&!h.canReplace?'Update the selected worker to replace a pairing.':
    !saved&&h.saved!=='missing'?(records[h.saved]||'Checking the local record…'):''
  text('setupTitle',saved?'Replace pairing':'Pair an iPhone')
  text('pairHint',reason||(saved?'The old record stays on '+label(h.name)+' until the new connection is verified. A local backup is kept. The phone can replace its trust during pairing.':''))
@@ -148,18 +151,32 @@ function render(j){
  const a=j.attempt
  if((!a||!a.active||display?.id!==a.id)&&display){clearCode();display=null}
 
- const phases={installing:'Downloading Android tools',installed:'ADB installed',starting:'Starting workers',discovering:'Preparing discovery',ready:'Ready on Wi-Fi',contact:'Phone connected',checking:'Checking connection',code:'Pairing code',connected:'Connection verified',failed:'Could not complete',review:'Check both devices',expired:'Round expired',cancelled:'Round ended'}
+ const failures={
+   'wrong-source':'A connection came from another address. Check the iPhone’s current Wi-Fi address. Still waiting for the configured phone.',
+   'listener-failed':'The nearby computer could not listen on its Wi-Fi address. Check its local connection.',
+   'route-failed':'The Wi-Fi or VPN route changed. Check both connections and try again.',
+   'bonjour-failed':'Bonjour registration failed. Allow Local Network access on the nearby computer and try again.',
+   'relay-failed':'The nearby computer could not reach the pairing relay. Check its VPN connection.',
+   'before-pin-closed':'The iPhone connection ended before a PIN was generated. Reopen Developer Mode and start a fresh attempt.',
+   'before-pin-timeout':'The phone connected but did not request a PIN in time. Reopen Developer Mode and try again.',
+   'display-failed':'The worker could not protect the PIN for this tab.',
+   'verify-failed':'The worker could not verify and save the new pairing. Check the direct connection.'
+ }
+ const phases={verifying:'Verifying new pairing',installing:'Downloading Android tools',installed:'ADB installed',starting:'Starting workers',discovering:'Preparing discovery',ready:'Ready on Wi-Fi',contact:'Waiting for the iPhone to request a PIN',checking:'Checking connection',code:'Pairing code',connected:'Connection verified',failed:'Could not complete',review:'Check both devices',expired:'Round expired',cancelled:'Round ended'}
  const testFailed=a?.phase==='failed'&&['test','test-wifi'].includes(a.action)
  text('phase',j.review?'Check both devices':testFailed?(a.action==='test'?'VPN connection test failed':'Wi-Fi connection test failed'):phases[a?.phase]||'')
  text('timer',a?.active?Math.max(0,Math.ceil((a.ends-Date.now())/1000))+'s remaining':'')
- let hint=a?label(a.host)+(a.near?' · Discovery via '+label(a.near):''):''
- if(j.review)hint=(a?.paired?'Android accepted the code. Check the connection port and reconnect. ':'')+'The result is uncertain. Check the phone and computer for a saved pairing before trying again.'
+ let hint=a?label(a.host)+(a.near?(a.forward?' · Wi-Fi via ':' · Discovery via ')+label(a.near):''):''
+ if(j.review)hint=(failures[a?.reason]?failures[a.reason]+' ':'')+(a?.paired?'Android accepted the code. Check the connection port and reconnect. ':'')+'The result is uncertain. Check the phone and computer for a saved pairing before trying again.'
+ else if(failures[a?.reason])hint+=' · '+failures[a.reason]
+ else if(a?.phase==='contact')hint+=' · Keep Developer Mode open. A connection alone does not generate a code.'
  else if(a?.phase==='ready')hint+=' · Choose the worker in Developer Mode.'
  else if(a?.phase==='connected')hint+=' · Direct connection succeeded.'
  else if(testFailed)hint+=a.action==='test'?' · Unlock the iPhone and check its VPN. This test connects directly. To start fresh, use Replace pairing.':' · Check the phone’s Wi-Fi address, unlock it and try again.'
  else if(a?.phase==='failed'&&a.action==='install-adb')hint+=' · Check access to Google’s download server and available disk space.'
  else if(a?.phase==='failed')hint+=' · Check worker availability and device settings.'
- else if(a?.code&&!display)hint+=' · Open the original tab to see the code.'
+ else if(a?.code&&display?.key)hint+=' · Select Show code once, then enter it on the iPhone.'
+ else if(a?.code&&!display)hint+=' · Only the original tab can show the code. Reloading loses the key.'
  else if(a?.phase==='code'&&!a.code)hint+=' · Code consumed or expired.'
  text('hint',hint)
  show('open',!!a?.code&&display?.id===a?.id&&!!display?.key)
@@ -171,7 +188,7 @@ async function refresh(){
  reading=true
  const before=stamp
  try{const j=await request({action:'status'});if(stamp===before){render(j);updatePreview();showScanned();if($('alert').textContent===lost)alert('')}}
- catch{if(stamp===before){state=null;privacy();display=null;controls();$('health').className='pill';text('health','Offline');alert(lost)}}
+ catch{if(stamp===before){state=null;privacy();show('open',false);controls();$('health').className='pill';text('health','Offline');alert(lost)}}
  finally{reading=false}
 }
 async function act(action,extra={}){
@@ -179,7 +196,7 @@ async function act(action,extra={}){
  busy=true;stamp++;alert('');controls()
  try{
    const body={action,...extra}
-   const pairing=['pair','replace','local-pair','local-replace'].includes(action)
+   const pairing=['forward','forward-replace','local-pair','local-replace'].includes(action)
    if(pairing||['test','test-wifi','install-adb','android','reconnect'].includes(action)){
      const h=worker()
      body.host=h.name;body.id=randomId()
@@ -314,7 +331,7 @@ $('install').onclick=()=>act('install-adb',{accepted:$('terms').checked})
 $('wifiTest').onclick=()=>act('test-wifi')
 $('pair').onclick=()=>{
  const action=worker()?.saved==='saved'?'replace':'pair'
- act(($('near').value===':self'?'local-':'')+action)
+ act($('near').value===':self'?'local-'+action:action==='replace'?'forward-replace':'forward')
 }
 for(const id of ['test','reconnect','pairAndroid'])$(id).onclick=()=>act(id==='pairAndroid'?'android':id)
 $('review').onclick=()=>act('review',{confirm:true})

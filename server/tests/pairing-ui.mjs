@@ -11,7 +11,7 @@ for(const width of [320,1280])test('Dashboard pairing and tool setup at '+width+
  page.setDefaultTimeout(4000)
  const errors=[],commands=[]
  page.on('pageerror',e=>errors.push(e.message))
- const desk={name:'desk',online:true,enrolled:true,near:false,saved:'saved',canReplace:true,canInstall:true,canLocal:true,adb:false}
+ const desk={name:'desk',online:true,enrolled:true,near:false,saved:'saved',canReplace:true,canInstall:true,canLocal:true,canForward:true,adb:false}
  const other={...desk,name:'near',near:true,saved:'missing',adb:true}
  const state={computers:[desk,other],review:false,device:{name:'iphone',lan:'192.168.22.3'},attempt:{action:'test',phase:'failed',host:'desk',active:false}}
  await page.route('**/*',async r=>{
@@ -42,7 +42,7 @@ for(const width of [320,1280])test('Dashboard pairing and tool setup at '+width+
  assert.equal(await page.inputValue('#near'),'near')
  assert.equal(await page.isEnabled('#pair'),true)
  assert.equal(commands.length,0)
- const replace=await click('#pair','replace')
+ const replace=await click('#pair','forward-replace')
  assert.equal(replace.host,'desk')
  assert.equal(replace.near,'near')
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
@@ -70,5 +70,17 @@ for(const width of [320,1280])test('Dashboard pairing and tool setup at '+width+
  await page.selectOption('#host','near')
  assert.equal(await page.isEnabled('#wifiTest'),true)
  assert.equal((await click('#pair','local-replace')).host,'near')
+ desk.canReplace=true
+ other.canForward=false
+ state.attempt={action:'pair',host:'desk',near:'near',forward:true,phase:'failed',reason:'before-pin-closed',active:false}
+ await page.reload()
+ await page.waitForSelector('#hint:has-text("ended before a PIN")')
+ await page.click('#setupTitle')
+ assert.equal(await page.isEnabled('#pair'),false)
+ other.canForward=true
+ await page.waitForFunction(()=>!document.querySelector('#pair').disabled)
+ const retry=await click('#pair','forward-replace')
+ assert.notEqual(retry.id,replace.id)
+ assert.notEqual(retry.wrap,replace.wrap)
  assert.deepEqual(errors,[])
 })
