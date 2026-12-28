@@ -232,6 +232,20 @@ impl Drop for Pairing {
     }
 }
 
+/// Send link-local Bonjour responses from the LAN's mDNS port alongside
+/// the platform responder. Never bind a wildcard or join other interfaces.
+pub fn bonjour_sender(local: std::net::Ipv4Addr) -> std::io::Result<std::net::UdpSocket> {
+    use socket2::{Domain, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
+    socket.set_reuse_address(true)?;
+    #[cfg(target_os = "macos")]
+    socket.set_reuse_port(true)?;
+    socket.set_multicast_if_v4(&local)?;
+    socket.set_multicast_ttl_v4(255)?;
+    socket.bind(&std::net::SocketAddr::from((local, 5353)).into())?;
+    Ok(socket.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{readable, Device};
@@ -265,18 +279,4 @@ mod tests {
         assert_eq!(readable("timed out"), "timed out");
         assert_eq!(readable("x: Data([1, 2, 3])"), "x: Data([1, 2, 3])");
     }
-}
-
-/// Send link-local Bonjour responses from the LAN's mDNS port alongside
-/// the platform responder. Never bind a wildcard or join other interfaces.
-pub fn bonjour_sender(local: std::net::Ipv4Addr) -> std::io::Result<std::net::UdpSocket> {
-    use socket2::{Domain, Socket, Type};
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
-    socket.set_reuse_address(true)?;
-    #[cfg(target_os = "macos")]
-    socket.set_reuse_port(true)?;
-    socket.set_multicast_if_v4(&local)?;
-    socket.set_multicast_ttl_v4(255)?;
-    socket.bind(&std::net::SocketAddr::from((local, 5353)).into())?;
-    Ok(socket.into())
 }
