@@ -14,8 +14,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 55
     env:
-      SOURCE_REVISION: e018568352f6145e3140f2975fd8e431f437450a
-      RR_REVISION: e018568352f6145e3140f2975fd8e431f437450a
+      SOURCE_REVISION: 197a11987ecba8d9a84cbf4903ce6d789822d825
+      RR_REVISION: 197a11987ecba8d9a84cbf4903ce6d789822d825
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
       run:
