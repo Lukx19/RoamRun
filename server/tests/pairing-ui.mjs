@@ -90,8 +90,7 @@ for(const width of [320,390,1280])test('Dashboard pairing and tool setup at '+wi
  await page.selectOption('#host','near')
  assert.equal(await page.isVisible('#attempt'),false)
  await page.click('#check')
- await page.click('#firewallTitle')
- assert.match(await page.textContent('#firewallHelp'),/roamrunctl/)
+ assert.equal(await page.locator('#firewallTitle').count(),0)
  assert.equal(await page.textContent('#pair'),'Start Wi-Fi pairing')
  const local=await click('#pair','local-pair')
  assert.equal(local.near,local.host)
@@ -316,5 +315,75 @@ for(const width of [320,1280])test('Independent named phone profiles at '+width+
  assert.equal(await page.inputValue('#address'),tablet.address)
  assert.equal(await page.inputValue('#connect'),String(tablet.connect))
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+ assert.deepEqual(errors,[])
+})
+
+for(const width of [320,1280])test('Add computer with both existing computers enrolled at '+width+'px',{timeout:30000},async t=>{
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
+ t.after(()=>browser.close())
+ const page=await browser.newPage({viewport:{width,height:820},colorScheme:'dark'})
+ const errors=[],commands=[]
+ page.on('pageerror',err=>errors.push(err.message))
+ page.setDefaultTimeout(4500)
+ const state={computerLimit:32,selected:'ios',profiles:[{id:'ios',kind:'ios',label:'iPhone'},{id:'android',kind:'android',label:'Android'}],
+   computers:['worker-one','worker-two'].map(name=>({name,enrolled:true,online:true,saved:'missing',canLocal:true,near:true})),
+   review:false,device:{name:'phone',ip:'10.77.0.4',lan:'192.168.22.3'},attempt:null}
+ await page.route('**/*',async r=>{
+   const url=new URL(r.request().url())
+   assert.equal(url.origin,'https://dashboard.example')
+   if(url.pathname!=='/api'){
+     const path=url.pathname==='/'?'index.html':url.pathname.slice(1)
+     const type={'index.html':'text/html','app.js':'text/javascript','style.css':'text/css'}[path]
+     assert(type)
+     return r.fulfill({contentType:type,body:readFileSync(new URL('../public/'+path,import.meta.url))})
+   }
+   const req=r.request().postDataJSON()
+   if(req.action!=='status')commands.push(req)
+   if(req.action==='add-computer'){
+     if(req.ip==='192.168.22.3')return r.fulfill({status:409,json:{error:'computer-address'}})
+     state.computers.push({name:req.name,enrollmentIp:req.ip,managed:true,enrolled:false,online:false,awaitingCode:false})
+   }
+   if(req.action==='remove-computer')state.computers=state.computers.filter(c=>c.name!==req.name)
+   if(req.action==='lookup'){
+     state.computers.at(-1).awaitingCode=true
+     return r.fulfill({json:{name:'studio-mac',ticket:'proof',fingerprint:'example',until:Date.now()+60000,platform:'macos'}})
+   }
+   if(req.action==='confirm')Object.assign(state.computers.at(-1),{awaitingCode:false,enrolled:true,online:true})
+   return r.fulfill({json:state})
+ })
+ await page.goto('https://dashboard.example')
+ await page.click('#enroll')
+ await page.waitForSelector('#newComputer')
+ await page.fill('#computerName','Studio Mac')
+ await page.fill('#computerIp','192.168.22.3')
+ await page.click('#saveComputer')
+ await page.waitForSelector('#enrollError:has-text("private VPN")')
+ assert.equal(await page.inputValue('#computerName'),'Studio Mac')
+ await page.fill('#computerIp','10.77.0.8')
+ await page.click('#saveComputer')
+ await page.waitForSelector('#download')
+ assert.equal(await page.inputValue('#target'),'studio-mac')
+ assert.equal(state.computers.length,3)
+ assert.equal(state.computers[2].enrolled,false)
+ assert.equal(await page.evaluate(()=>document.querySelector('#modal').scrollWidth<=document.querySelector('#modal').clientWidth),true)
+ await page.click('#close')
+ await page.click('#enroll')
+ await page.click('#newComputerButton')
+ await page.fill('#computerName','temporary')
+ await page.fill('#computerIp','10.77.0.9')
+ await page.click('#saveComputer')
+ await page.waitForSelector('#download')
+ await page.click('#close')
+ page.once('dialog',d=>d.accept())
+ await page.locator('#peers .row').filter({hasText:'temporary'}).getByText('Remove').click()
+ await page.waitForFunction(()=>document.querySelectorAll('#peers .row').length===3)
+ await page.click('#enroll')
+ await page.fill('#workerPin','123456')
+ await page.click('#lookup')
+ await page.waitForSelector('#workerFingerprint:has-text("example")')
+ await page.click('#confirmWorker')
+ await page.waitForFunction(()=>document.querySelectorAll('#host option').length===3)
+ assert.equal(await page.inputValue('#host'),'studio-mac')
+ assert.deepEqual(commands.map(c=>c.action),['add-computer','add-computer','add-computer','remove-computer','lookup','confirm'])
  assert.deepEqual(errors,[])
 })

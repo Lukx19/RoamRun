@@ -66,7 +66,7 @@ body{padding:10px}.window{display:block;border-radius:17px;min-height:0}aside{pa
 </style>
 <nav aria-label="Prototype controls"><span>Offline preview · Sample data only</span><label>Try a scenario<select id="scenario">
 <option value="saved">iPhone · Paired</option><option value="local">iPhone · Same Wi-Fi</option>
-<option value="remote">iPhone · Remote computer</option><option value="blocked">iPhone · Mac firewall</option>
+<option value="remote">iPhone · Remote computer</option><option value="blocked">iPhone · No code</option>
 <option value="missing">iPhone · No nearby computer</option><option value="failed">iPhone · Connection failed</option>
 <option value="review">iPhone · Pairing uncertain</option><option value="locked">iPhone · Locked record</option>
 <option value="android">Android · New phone</option><option value="reconnect">Android · Reconnect</option>
@@ -151,10 +151,10 @@ function render(page) {
    btn('Check setup','checks')+(saved?link('Cancel','saved'):''),1)
   break
  case 'checks':
-  card('Check the nearby Mac','Confirm the iPhone’s Wi-Fi address and allow incoming connections for the current worker.',
-    panel(row('iPhone Wi-Fi address','192.0.2.20 · sample')+row('Mac Air',green('Worker online'))+row('Wi-Fi route',green('Available'))+row('Incoming connections','Confirm on the Mac'))+
+  card('Check the nearby Mac','Confirm the iPhone’s Wi-Fi address and the nearby worker.',
+    panel(row('iPhone Wi-Fi address','192.0.2.20 · sample')+row('Mac Air',green('Worker online'))+row('Wi-Fi route',green('Available')))+
     note('Keep this tab visible on another screen. A PIN can only appear here.'),
-    btn(saved?'Start pairing again':'Start pairing','ready')+alt('Mac firewall help','blocked')+link('Back','prepare'),2)
+    btn(saved?'Start pairing again':'Start pairing','ready')+link('Back','prepare'),2)
   break
  case 'ready':
   card('Select '+pc+' on the iPhone','Waiting for the phone to connect.',
@@ -175,9 +175,9 @@ function render(page) {
   card('Connection test failed','The saved pairing is still on '+pc+'.',list('Unlock the iPhone.','Check that both devices are connected to the VPN.','Try the connection again before changing the pairing.'),btn('Test again','verified')+link('Pair again…','reviewReplace'))
   break
  case 'blocked':
-  card('Check incoming connections','If you selected the computer but no PIN appeared, check the Mac first.',
-   list('Check for a macOS permission prompt on Mac Air.','Open <b>System Settings → Network → Firewall → Options</b>.','Allow incoming connections for the running <b>roamrunctl</b>. An older copy may have a separate rule.')+
-   note('A working Wi-Fi route alone cannot confirm firewall permission.'),active?btn('Continue waiting','ready')+end:btn('Back to setup checks','checks'))
+  card('Waiting for a code','Check the nearby computer and the iPhone.',
+   list('Keep Developer Mode open on the iPhone.','Confirm the iPhone’s current Wi-Fi address.','Check for any system prompts on the nearby computer.'),
+   active?btn('Continue waiting','ready')+end:btn('Back to setup checks','checks'))
   break
  case 'missing':
   card('A nearby computer is needed','No worker currently has a route to the iPhone’s Wi-Fi address.',list('Confirm the phone’s current Wi-Fi address.','Start the worker on a Mac or PC on that Wi-Fi.'),btn('Check again','prepare')+alt('Add computer','add'))

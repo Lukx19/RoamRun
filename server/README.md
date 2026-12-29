@@ -8,13 +8,13 @@
 
 **1. Download** · Verify the Linux x64 server bundle against `SHA256SUMS`. Extract it into a private folder. Keep the included `workers/` folder for installer downloads.
 
-**2. Configure** · Copy [policy.example.json](policy.example.json) to `policy.json`. Replace the examples with unique aliases and stable private VPN addresses.
+**2. Configure** · Copy [policy.example.json](policy.example.json) to `policy.json`. Set the server and iPhone addresses. You can omit all computer entries and add them from the dashboard.
 
 | Setting | What goes there |
 | --- | --- |
 | `relay` | This server’s VPN IPv4 and interface |
-| `host` | Computer that will keep the phone pairing |
-| `introducer` | Windows PC or Mac near the iPhone |
+| `host` | Optional preconfigured computer |
+| `introducer` | Optional second computer |
 | `device` | iPhone VPN address and current Wi-Fi IPv4 |
 | `additional` | Optional extra computers |
 
@@ -33,9 +33,16 @@ Already using a secret manager? Skip the file setup and have it export `DASHBOAR
 
 **4. Start and sign in** · Allow your workers to reach TCP **41830** on the server’s VPN address. In the same terminal, run `./roamrun-server`.
 
-Open [the local dashboard](http://127.0.0.1:38444) on the server. Sign in as `admin` with the password from step 3. Select **+ Add computer → Set up a new computer** and [follow the worker guide](../docs/worker.md#enroll-a-computer).
+Open [the local dashboard](http://127.0.0.1:38444) on the server. Sign in as `admin` with the password from step 3. Select **+ Add computer** and [follow the worker guide](../docs/worker.md#enroll-a-computer).
 
 > Keep the process running and preserve `state/`. It holds the server identity and approved computers.
+
+## Add computers
+
+- Choose **+ Add computer** and enter a name and a stable private VPN IPv4 address. You can keep up to 32 computers, including any from the policy. Any enrolled computer can own a pairing or help with discovery when its route allows it.
+- Allow the new computer to reach TCP **41830** over the private VPN. Source addresses must be preserved. Saving an entry changes only RoamRun’s registry.
+- Choose **Set up the worker** for an installer or use URL enrollment below. Verify the worker’s PIN and fingerprint before you approve it.
+- **Revoke access** disables the registration. **Remove** deletes an unregistered dashboard entry. Policy entries stay in the policy. Keep names and addresses unique across both lists.
 
 ## Enable URL enrollment
 

@@ -13,7 +13,7 @@
 <aside>
 <div class="bar brand">
 <h1>RoamRun</h1>
-<button id="enroll" class="small secondary" title="Enroll computer">+ Add computer</button>
+<button id="enroll" class="small secondary" title="Add a computer or approve a worker PIN">+ Add computer</button>
 </div>
 <div class="bar devices"><h2>Devices</h2><button class="small quiet" id="addDevice" hidden>+ Add device</button></div>
 <nav class="tabs" aria-label="Device profiles" id="deviceList">
@@ -35,7 +35,7 @@
 </div>
 <div id="peers">
 </div>
-<p class="help">Add a computer using its worker PIN or QR code.</p>
+<p class="help">Add computers by VPN address, then approve each worker by PIN or QR.</p>
 <a href="https://github.com/Lukx19/RoamRun/releases" target="_blank" rel="noopener noreferrer">Manual downloads ↗</a>
 </aside>
 <article>
@@ -102,8 +102,6 @@
 <div id="pairOptions">
 <label>Computer on the iPhone’s Wi-Fi<select id="near" aria-describedby="nearHint"></select></label>
 <p id="nearHint"></p>
-<details id="firewall"><summary id="firewallTitle">Incoming connections</summary>
-<p id="firewallHelp"></p></details>
 <p id="pairHint" aria-live="polite"></p>
 </div>
 <div class="buttons">
@@ -161,12 +159,21 @@
 <button type="submit" class="wide" id="deviceSave">Add device</button>
 </form>
 </dialog>
-<dialog id="modal">
+<dialog id="modal" aria-labelledby="computerTitle">
 <div class="bar">
-<h2>Enroll computer</h2>
+<h2 id="computerTitle">Add computer</h2>
 <button class="secondary small" id="close">Close</button>
 </div>
 <p id="enrollError" role="alert" hidden></p>
+<form id="newComputer" hidden>
+<p>Choose a name and enter this computer’s address on the same VPN as the coordinator.</p>
+<label>Computer name<input id="computerName" autocomplete="off" maxlength="48" placeholder="Studio Mac" required></label>
+<label>VPN IPv4 address<input id="computerIp" inputmode="decimal" autocomplete="off" placeholder="Private IPv4" required></label>
+<p class="help">Use the computer’s stable VPN address. Its network must already allow TCP 41830 to the coordinator. Saving here leaves firewall rules unchanged.</p>
+<button type="submit" class="wide" id="saveComputer">Save and continue</button>
+<button type="button" class="wide secondary" id="existingComputer">Use an existing computer</button>
+</form>
+<p id="computerLimit" class="info" hidden></p>
 <div id="choose">
 <form id="lookupForm">
 <label for="workerPin">Worker PIN from the computer</label>
@@ -177,8 +184,9 @@
 <p class="help">Enter the worker’s six digits or scan its QR with your phone camera. The phone pairing code comes later. Codes expire in five minutes.</p>
 </form>
 <details id="getInstaller">
-<summary>Set up a new computer</summary>
+<summary>Set up the worker</summary>
 <label>Computer<select id="target"></select></label>
+<p id="joinHelp" class="help"></p>
 <label>Version<select id="platform">
 <option value="windows-x64">Windows · x64</option>
 <option value="macos-arm64">Mac · Apple silicon</option>
@@ -187,6 +195,7 @@
 <button id="download" class="wide">Download private installer</button>
 <p id="installHelp" class="help"></p>
 </details>
+<button id="newComputerButton" class="wide secondary">Add another computer</button>
 </div>
 <div id="preview" hidden>
 <h3 id="workerName"></h3>

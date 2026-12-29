@@ -17,7 +17,11 @@ Workers contact the server outbound. During iPhone pairing, the nearby worker li
 
 ## Enroll a computer
 
-**New computer** · Use the [latest fork release](https://github.com/Lukx19/RoamRun/releases). Connect to your VPN. Your server must have [URL enrollment enabled](../server/README.md#enable-url-enrollment) and recognize this computer’s VPN address.
+**New computer** · Open **+ Add computer**. If the computer already appears, select it. Otherwise choose **Add another computer** if shown, enter a name and its stable VPN IPv4 address, then select **Save and continue**.
+
+- Verify that this computer can reach the coordinator on TCP 41830 over the VPN. The dashboard cannot change network access rules.
+- **Set up the worker** offers a private installer. You can also use an installed CLI with [URL enrollment](../server/README.md#enable-url-enrollment).
+- To correct a new entry before registration, choose **Remove** and add it again. Removing a PIN request in progress requires waiting for it to expire.
 
 1. **Join** · Choose one option below. Replace `https://dashboard.example` with the exact address of your trusted dashboard. Never use an address supplied by a stranger.
 
@@ -26,19 +30,20 @@ Workers contact the server outbound. During iPhone pairing, the nearby worker li
 | Mac app | Menu bar → **Dashboard Worker…** → enter the HTTPS address → **Join** |
 | Mac terminal with the app CLI | `roamrun worker join https://dashboard.example` |
 | Windows PowerShell, from the CLI folder | `.\roamrunctl.exe worker join https://dashboard.example` |
+| Mac after installation | `roamrunctl worker join https://dashboard.example` |
 | Linux or standalone Mac CLI | `./roamrunctl worker join https://dashboard.example` |
 
 2. **Review** · Scan the QR or open **+ Add computer** on the signed-in dashboard, enter the six digits within five minutes and select **Review**.
 3. **Approve** · Match the computer and fingerprint with the worker screen. Choose **Approve computer**. Watch for **Online**. The worker starts automatically. Leave the app or terminal open.
 
-**On a Mac helping with iPhone pairing** · If the worker asks about incoming connections, choose **Review Settings**. Finder selects the running `roamrunctl`. In **System Settings → Network → Firewall → Options**, add that file and choose **Allow incoming connections**. Keep the firewall enabled. **Not Now** lets the worker continue for Android or previously paired devices.
+**Mac terminal** · After using the private Mac installer, open a new Terminal window and run `roamrunctl --version` from any folder. The installer uses `~/.local/bin` and preserves existing commands. For other shells, add that folder to your PATH if needed.
 
 **Already enrolled?** Choose **Start** in the Mac app. In a terminal use `roamrun worker run` or `.\roamrunctl.exe worker run`. The app resumes on launch until you select **Stop Worker**. The terminal runs in the foreground until you press Ctrl+C. Finish active work first.
 
 <details>
 <summary>Private installer, older releases and troubleshooting</summary>
 
-- If URL enrollment is unavailable, choose **+ Add computer → Set up a new computer → Download private installer**. Keep the ZIP private. Extract it on that computer.
+- If URL enrollment is unavailable, choose **+ Add computer → Set up the worker → Download private installer**. Keep the ZIP private. Extract it on that computer.
 - For an existing app choose **Choose Profile…** and select `roamrun.json`. With the CLI use `roamrun worker code --profile ./roamrun.json` or `.\roamrunctl.exe worker code --profile .\roamrun.json`. Review the PIN as above. With this older CLI flow, start the worker with the run command after approval.
 - For automatic startup at login without the Mac app, use `Install RoamRun.cmd` on Windows x64 or `worker-mac.command` on Mac. Run only one worker per user account.
 - An expired PIN requires a fresh join. The phone pairing code is separate. Keep private keys local.
@@ -60,7 +65,7 @@ Workers contact the server outbound. During iPhone pairing, the nearby worker li
 **Already paired?** Choose the computer, check the target iPhone, select **Wi-Fi** or **VPN** and use **Test connection**. If the phone moved, choose **Update Wi-Fi address…**. No new pairing is needed for an address change.
 
 1. **Choose a computer** · Select the computer that should keep the pairing. Choose **Check setup**.
-2. **Check Wi-Fi** · On the iPhone, open **Settings → Wi-Fi → ⓘ** and match its address. Confirm the nearby computer and allow incoming connections there. Start pairing.
+2. **Check Wi-Fi** · On the iPhone, open **Settings → Wi-Fi → ⓘ** and match its address. Confirm the nearby computer. Start pairing.
 3. **Finish on the iPhone** · At **Ready on Wi-Fi**, open **Settings → Privacy & Security → Developer Mode**. Select the advertised name. In the original dashboard tab on another screen, choose **Show code once** and enter it on the phone.
 4. **Verify** · Keep the tab visible until **Connection verified** appears.
 
@@ -76,7 +81,7 @@ Workers contact the server outbound. During iPhone pairing, the nearby worker li
 ### If no PIN appears
 
 - **Missing from Developer Mode** · Check the nearby computer’s Local Network permission, Wi-Fi address and Bonjour access.
-- **Selected the computer but nothing happens** · Check Firewall → Options on the Mac nearest the phone. An entry for an older copy of `roamrunctl` may point elsewhere. Check for an unanswered macOS prompt before starting over.
+- **Selected the computer but nothing happens** · Confirm the phone’s Wi-Fi address and check the nearby computer for a system prompt. Keep existing network permissions in place.
 - **Waiting for a PIN** · Leave Settings open. Keep the original dashboard tab visible on another screen. Reloading loses the key.
 - **Connection ended before PIN** · Reopen Developer Mode and start a fresh round. No worker re-enrollment is needed.
 - **Check both devices** · Check the saved records and test the connection before trying again. A lost session after a PIN may have changed trust.

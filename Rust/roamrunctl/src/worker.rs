@@ -1,7 +1,5 @@
 //! Fixed-function dashboard worker. Never interpret a shell
 //! command, arbitrary URL or executable from the coordinator.
-#[cfg(any(target_os = "macos", test))]
-mod firewall;
 mod platform_tools;
 use crate::{device, wire, zerotier, Side};
 use base64::{
@@ -1115,8 +1113,6 @@ fn run_worker(dir: &Path, mut screen: Screen) -> Result<()> {
         phones: BTreeMap::new(),
         wrapping: ephemeral()?,
     };
-    #[cfg(target_os = "macos")]
-    firewall::on_start();
     supervise(dir, agent, || screen.connected())
 }
 

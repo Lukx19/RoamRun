@@ -32,6 +32,9 @@ async function encrypt(id,remote,digits){
   finally{digits.fill(0)}
 }
 const errors={
+  'computer-name':'Choose a unique computer name. Start with a letter and use letters, numbers or hyphens.',
+  'computer-address':'Use a unique private VPN IPv4 address. Check the addresses of other computers and phones.',
+  'computer-limit':'The server supports up to 32 computers.',
   'device-name':'Choose a unique, short device name with letters and numbers.',
   'device-address':'Use distinct private addresses. Check the VPN range and other device profiles.',
   'device-limit':'This server supports eight profiles of each type.',
@@ -66,11 +69,44 @@ function options(id,values){
  if(values.some(([v])=>v===prev))el.value=prev
  el.dataset.key=key
 }
-function enroll(name){
- resetPreview();$('getInstaller').open=!!name
- options('target',state.computers.filter(c=>!c.enrolled).map(c=>[c.name,label(c.name)]))
+function availableComputers(){
+ return state.computers.filter(c=>!c.enrolled)
+}
+function computerStep(create,name){
+ resetPreview()
+ const available=availableComputers()
+ const atLimit=state.computers.length>=state.computerLimit
+ show('newComputer',create&&!atLimit)
+ show('computerLimit',create&&atLimit)
+ show('existingComputer',!!available.length)
+ show('choose',!create)
+ show('newComputerButton',!atLimit)
+ text('computerTitle',create?'Add computer':'Enroll computer')
+ if(create){
+   text('computerLimit','All '+state.computers.length+' computer places are in use. Remove an unused dashboard entry to make room.')
+   if(!atLimit)$('computerName').focus()
+   return
+ }
+ options('target',available.map(c=>[c.name,label(c.name)+(c.enrollmentIp?' · '+c.enrollmentIp:'')]))
  if(name)$('target').value=name
- if($('target').value){$('modal').showModal();if(!name)$('workerPin').focus()}else alert('No computer is available for enrollment.')
+ $('getInstaller').open=!!name
+ if(name)$('platform').focus()
+ else $('workerPin').focus()
+}
+function enroll(name){
+ if(!state||busy||state.review||state.attempt?.active)return
+ clearCode()
+ $('newComputer').reset()
+ if(!$('modal').open)$('modal').showModal()
+ computerStep(!availableComputers().length,name)
+}
+$('newComputerButton').onclick=()=>computerStep(true)
+$('existingComputer').onclick=()=>computerStep(false)
+$('newComputer').onsubmit=e=>{
+ e.preventDefault()
+ const name=$('computerName').value.trim().toLowerCase().replace(/ +/g,'-')
+ if(!/^[a-z][a-z0-9-]{0,47}$/.test(name))return enrollmentError('Start with a letter. Use letters, numbers, spaces or hyphens.')
+ act('add-computer',{name,ip:$('computerIp').value.trim()})
 }
 async function refresh(){
  if(reading||busy||document.hidden)return
@@ -127,12 +163,21 @@ async function act(action,extra={}){
      if(['confirm','revoke'].includes(action)&&state.profiles&&selected!=='ios'){
        render(await request({action:'status',deviceId:selected}))
      }else render(j)
+     if(action==='add-computer'&&$('modal').open){
+       $('newComputer').reset()
+       computerStep(false,body.name)
+     }
      if(action==='confirm'){ $('host').value=body.name; controls() }
      if(body.host||action==='review')focusStep()
    }
  }catch(e){
    if($('deviceDialog').open&&e.message!==lost){
      text('deviceError',e.message||lost);show('deviceError',true);return
+   }
+   if($('modal').open&&e.message!==lost){
+     if(action==='confirm')resetPreview()
+     enrollmentError(e.message||lost)
+     return
    }
    if($('modal').open)$('modal').close()
    if(e.message===lost){state=null;privacy();display=null;text('health','Offline');$('health').className='pill'}
@@ -151,7 +196,7 @@ function showScanned(){
  if(!scanned||!state||state.attempt?.active||state.review)return
  const code=scanned;scanned=''
  enroll()
- if($('modal').open){$('workerPin').value=code;lookupCode()}
+ if($('modal').open&&!$('choose').hidden){$('workerPin').value=code;lookupCode()}
 }
 takeFragment()
 window.addEventListener('hashchange',()=>{takeFragment();showScanned()})
@@ -196,6 +241,7 @@ $('confirmWorker').onclick=async()=>{
  await act('confirm',{name,ticket:proof})
 }
 function instructions(){
+ text('joinHelp','Download the installer below or use an installed worker to join this dashboard. Then enter the PIN above.')
  const windows=$('platform').value==='windows-x64'
  text('installHelp','Extract the ZIP on the selected computer and run '+(windows?'Install RoamRun.cmd':'worker-mac.command')+'. Keep the window open until you approve it. This package contains private network settings.')
 }
@@ -221,7 +267,7 @@ $('download').onclick=async()=>{
 
 $('enroll').onclick=()=>enroll()
 $('close').onclick=()=>$('modal').close()
-$('modal').onclose=resetPreview
+$('modal').onclose=()=>{resetPreview();$('newComputer').reset()}
 
 const records={
  blocked:'The worker cannot read this pairing. Check file access on the computer.',
@@ -253,7 +299,6 @@ function resetFlow(){
  clearCode()
  $('port').value=''
  $('terms').checked=false
- $('firewall').open=false
 }
 function focusStep(){
  $('summary').focus({preventScroll:true})
@@ -311,14 +356,6 @@ function nearby(h){
  text('nearHint',how)
  text('via',helper?(here?'Direct Wi-Fi':label(helper.name)+' · helps once'):'Check Wi-Fi')
  text('after',helper?(here?'Direct Wi-Fi':'Direct VPN'):'Depends on route')
- const mac=helper?.platform==='macos'
- show('firewall',!!helper)
- if(helper){
-   text('firewallTitle','Check incoming connections on '+label(helper.name))
-   text('firewallHelp',mac?
-     'Check for a prompt on the Mac. In System Settings → Network → Firewall → Options, allow incoming connections for the current roamrunctl. An older copy may have its own entry.':
-     'Check that the firewall allows this worker to receive the phone’s connection on Wi-Fi. Leave the firewall enabled.')
- }
  show('save',changed)
  $('save').disabled=busy||!$('lan').value.trim()
  $('near').disabled=busy||changed||!choices.length
@@ -477,7 +514,6 @@ function draw(){
  const h=worker()
  const apple=mode==='ios'
  const name=h?label(h.name):''
- const canAdd=state?.computers.some(c=>!c.enrolled)
  const relevant=a&&h?.name===a.host&&apple===appleAction(a)
  for(const button of $('deviceList').querySelectorAll('button')){
    button.disabled=stop
@@ -494,7 +530,8 @@ function draw(){
  text('context',(profile()?.label||(apple?'iPhone':'Android'))+(name?' · '+name:''))
  for(const id of ['first','ownerPanel','lastRow','targetRow','viaRow','afterRow','attempt','saved','confirm','chooseRoute','checks','apple','droid','tools','androidAddress','androidCode'])show(id,false)
  for(const input of document.querySelectorAll('.detail button,.detail select,.detail input,#peers button'))input.disabled=stop
- $('enroll').disabled=stop||!canAdd
+ $('enroll').disabled=stop
+ $('saveComputer').disabled=$('existingComputer').disabled=$('newComputerButton').disabled=stop
  if(!state){
    resetFlow()
    heading('Waiting for the dashboard','Checking the connection…')
@@ -509,8 +546,8 @@ function draw(){
    return
  }
  if(!h){
-   heading('Add your first computer','Start the worker on the computer that will keep your pairing. Use its PIN or QR to approve it here.')
-   show('first',!!canAdd)
+   heading('Add your first computer','Save its VPN address, start the worker and approve its PIN here.')
+   show('first',true)
    return
  }
  show('ownerPanel',true)
@@ -572,6 +609,13 @@ function render(j){
        const add=make('button',r.awaitingCode?'Enter PIN':'Get installer','small secondary')
        add.onclick=()=>enroll(r.awaitingCode?undefined:r.name)
        row.append(add)
+       if(r.managed&&!r.awaitingCode&&!r.pending){
+         const remove=make('button','Remove','small quiet')
+         remove.onclick=()=>{
+           if(confirm('Remove '+label(r.name)+' from the list of computers waiting to enroll?'))act('remove-computer',{name:r.name,ip:r.enrollmentIp})
+         }
+         row.append(remove)
+       }
      }
      return row
    }))

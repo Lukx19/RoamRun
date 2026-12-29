@@ -61,8 +61,8 @@ fn port(v: &Value) -> bool {
     matches!(v.as_u64(), Some(30000..=65535)) && !matches!(v.as_u64(), Some(38443 | 41830))
 }
 impl Lab {
-    pub fn new(policy: Policy, dir: &Path) -> Res<Self> {
-        let store = Store::load(dir, &policy)?;
+    pub fn new(mut policy: Policy, dir: &Path) -> Res<Self> {
+        let store = Store::load(dir, &mut policy)?;
         Ok(Self {
             codes: Default::default(),
             policy,
@@ -156,7 +156,7 @@ impl Lab {
             let offer=self.invites.get(n).unwrap_or(&Value::Null);
             let online=self.online(n,t);
             let report=self.report(target,r);
-            json!({"name":n,"enrolled":self.store.db.accounts.contains_key(n),"online":online,
+            json!({"name":n,"managed":db.computers.iter().any(|c| &c.name==n),"enrollmentIp":(!db.accounts.contains_key(n)).then_some(p.ip),"enrolled":self.store.db.accounts.contains_key(n),"online":online,
                 "awaitingCode":self.codes.waiting(n),"pending":offer["request"]["fingerprint"],"platform":r["platform"].as_str().or(offer["request"]["platform"].as_str()),
                 "canLocal":r["canLocal"]==true,"canForward":r["canForward"]==true,"canReplace":r["canReplace"]==true,"canInstall":r["canInstall"]==true,
                 "arch":r["arch"],"revision":r["revision"],"adb":r["adb"]==true,"saved":report["saved"],
@@ -166,7 +166,7 @@ impl Lab {
         }).collect();
         let attempt=self.current.as_ref().filter(|a|a.device_id==selected).map(|a|json!({"deviceId":a.device_id,"id":a.id,"action":a.action,"host":a.host,"near":a.near,
             "phase":a.phase,"forward":a.forward,"reason":a.reason,"active":a.running(),"ends":a.end,"code":a.offer.is_some(),"paired":a.paired}));
-        json!({"computers":computers,"device":device,"profiles":db.catalog(),"selected":selected,"attempt":attempt,"review":review})
+        json!({"computers":computers,"computerLimit":registry::MAX_COMPUTERS,"device":device,"profiles":db.catalog(),"selected":selected,"attempt":attempt,"review":review})
     }
     fn enroll(&mut self, action: &str, d: &Value, t: u64) -> Res<Option<Value>> {
         let name = field(d, "name")?;
@@ -242,6 +242,8 @@ impl Lab {
             && !matches!(
                 action,
                 "status"
+                    | "add-computer"
+                    | "remove-computer"
                     | "lan"
                     | "rename-device"
                     | "open"
@@ -263,6 +265,7 @@ impl Lab {
             return Err(DENY);
         }
         let keys: &[&str] = match action {
+            "add-computer" | "remove-computer" => &["name", "ip"],
             "add-device" if d["kind"] == IOS => &["kind", "label", "ip", "lan"],
             "add-device" => &["kind", "label"],
             "rename-device" if has_id => &["label"],
@@ -335,6 +338,34 @@ impl Lab {
                 self.current = None;
             }
             _ if self.store.db.pending.is_some() => return Err("busy"),
+            "add-computer" | "remove-computer" => {
+                let name = field(&d, "name")?;
+                let ip = field(&d, "ip")?.parse().map_err(|_| "computer-address")?;
+                if action == "add-computer" {
+                    let peer = registry::Peer {
+                        name: name.to_owned(),
+                        ip,
+                    };
+                    self.policy.check_computer(&self.store.db, &peer)?;
+                    self.store.change(|db| db.computers.push(peer.clone()));
+                    self.policy.additional.push(peer);
+                } else {
+                    // A stale tab cannot remove an enrolled or re-assigned computer.
+                    require(
+                        self.store
+                            .db
+                            .computers
+                            .iter()
+                            .any(|p| p.name == name && p.ip == ip)
+                            && !self.store.db.accounts.contains_key(name)
+                            && !self.codes.waiting(name)
+                            && !self.invites.contains_key(name),
+                    )?;
+                    self.store
+                        .change(|db| db.computers.retain(|p| p.name != name));
+                    self.policy.additional.retain(|p| p.name != name);
+                }
+            }
             "add-device" => {
                 let id = self.add_device(&d)?;
                 return Ok(self.status(t, &id));
