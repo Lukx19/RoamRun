@@ -30,7 +30,7 @@ inside ip route add 100.92.1.1/32 dev test-zt src 100.114.1.7
 bash tests/standalone.sh
 node --test tests/code.mjs
 node --test tests/native.mjs
-unshare --net -- sleep 100 &
+unshare --net -- sleep 180 &
 near=$!
 trap 'kill "$machine" "$near" 2>/dev/null || true' EXIT
 sleep .2
@@ -43,6 +43,7 @@ ip link add lan2 type veth peer name near-wifi
 ip link set hub2 up
 ip link set lan2 up
 ip addr add 192.168.22.3/24 dev lan2
+ip addr add 192.168.22.9/24 dev lan2
 ip addr add 10.77.0.1/32 dev hub2
 ip link set near-zt netns "$near"
 ip link set near-wifi netns "$near"

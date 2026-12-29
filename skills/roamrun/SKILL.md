@@ -15,6 +15,8 @@ skill for `xcodebuild` / `devicectl` / `lldb` — with the UDID from `roamrun`.
 
 In the dashboard fork, the Mac menu’s **Dashboard Worker…** and the
 `worker` CLI subcommand use one registration. Run only one at a time.
+Use **+ Add computer** in the dashboard to register another VPN address.
+The standalone Mac installer links `roamrunctl` in `~/.local/bin`.
 The owner should review the PIN and fingerprint locally. Keep profiles,
 PINs and QR images out of transcripts.
 

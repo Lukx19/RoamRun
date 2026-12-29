@@ -13,20 +13,20 @@
 <aside>
 <div class="bar brand">
 <h1>RoamRun</h1>
-<button id="enroll" aria-label="Enroll computer" title="Enroll computer">+</button>
+<button id="enroll" class="small secondary" title="Add a computer or approve a worker PIN">+ Add computer</button>
 </div>
-<h2>Devices</h2>
-<nav class="tabs">
+<div class="bar devices"><h2>Devices</h2><button class="small quiet" id="addDevice" hidden>+ Add device</button></div>
+<nav class="tabs" aria-label="Device profiles" id="deviceList">
 <button class="tab" id="ios" aria-pressed="true">
 <svg viewBox="0 0 24 24" aria-hidden="true">
 <rect x="6" y="2" width="12" height="20" rx="3"/>
 <path d="M10 19h4"/>
-</svg>iPhone</button>
+</svg><span>iPhone</span></button>
 <button class="tab" id="android" aria-pressed="false">
 <svg viewBox="0 0 24 24" aria-hidden="true">
 <rect x="6" y="2" width="12" height="20" rx="3"/>
 <path d="M10 19h4"/>
-</svg>Android</button>
+</svg><span>Android</span></button>
 </nav>
 <div class="bar">
 <h2>Computers</h2>
@@ -35,144 +35,158 @@
 </div>
 <div id="peers">
 </div>
-<p class="help">Use + to enter a PIN or get a private installer.</p>
-<a href="https://github.com/Lukx19/RoamRun/releases/tag/v0.15.0-zt.2" target="_blank" rel="noopener noreferrer">Manual downloads ↗</a>
+<p class="help">Add computers by VPN address, then approve each worker by PIN or QR.</p>
+<a href="https://github.com/Lukx19/RoamRun/releases" target="_blank" rel="noopener noreferrer">Manual downloads ↗</a>
 </aside>
 <article>
 <header class="bar">
-<strong>Device control</strong>
+<div class="bar profileHeading"><strong id="context">Device control</strong>
+<button class="small quiet" id="renameDevice" hidden>Rename</button></div>
 <span class="pill" id="health">Connecting…</span>
 </header>
 <div class="detail">
-<div class="bar">
+<p id="alert" role="alert" hidden></p>
+<div id="progress" hidden>
+<span id="step"></span>
+<progress id="meter" aria-labelledby="step" max="4"></progress>
+</div>
 <div class="identity">
-<span class="glyph">
-<svg viewBox="0 0 24 24" aria-hidden="true">
-<rect x="6" y="2" width="12" height="20" rx="3"/>
-<path d="M10 19h4"/>
-</svg>
-</span>
-<div>
-<h3 id="device">iPhone</h3>
-<small id="network">VPN</small>
+<span class="glyph" id="glyph" aria-hidden="true"></span>
+<div><h2 id="summary" tabindex="-1" aria-live="polite">Connecting…</h2>
+<p id="record">Checking worker availability.</p></div>
 </div>
+<div class="panel" id="ownerPanel" hidden>
+<label class="line" for="host"><span id="hostLabel">Computer</span>
+<select id="host"></select></label>
+<div class="line" id="targetRow" hidden><span>Target iPhone</span><strong id="phoneTarget"></strong></div>
+<div class="line" id="lastRow" hidden><span>Last attempt</span><strong id="lastResult"></strong></div>
+<div class="line" id="viaRow" hidden><span>During setup</span><strong id="via"></strong></div>
+<div class="line" id="afterRow" hidden><span>After setup</span><strong id="after"></strong></div>
 </div>
-<label class="picker">Computer<select id="host">
-<option value="">Select a computer</option>
-</select>
-</label>
-</div>
-<p id="alert" role="alert" hidden>
-</p>
+<button id="first" hidden>Add computer</button>
 <section id="attempt" hidden>
-<div class="bar">
-<h2 id="phase" aria-live="polite">
-</h2>
-<span id="timer">
-</span>
-</div>
-<p id="hint">
-</p>
-<div id="digits" hidden>
-</div>
+<div class="bar"><strong id="phase" aria-live="polite"></strong><small id="timer"></small></div>
+<p id="hint"></p>
+<div id="digits" hidden></div>
 <div class="buttons">
 <button id="open" hidden>Show code once</button>
-<button id="cancel" class="secondary" hidden>End round</button>
+<button id="cancel" class="secondary" hidden>End attempt</button>
 <button id="review" hidden>I checked both devices</button>
 </div>
 </section>
-<div class="info" id="notice">
-<span id="symbol" aria-hidden="true">i</span>
-<div>
-<strong id="summary">Choose a computer</strong>
-<small id="record">Waiting for a worker</small>
+<div id="apple" hidden>
+<div id="saved" hidden>
+<label id="testRoute" class="line">Connection<select id="method"></select></label>
+<p id="testHint" class="help"></p>
+<div class="buttons">
+<button id="test">Test connection</button>
+<button class="quiet" id="again">Pair again…</button>
+</div>
+<button class="quiet small" id="editLan">Update Wi-Fi address…</button>
+</div>
+<div id="confirm" hidden>
+<p class="warning">The computer saves a backup and replaces its record only after verification. The iPhone may stop trusting the previous pairing during setup.</p>
+<div class="buttons">
+<button id="continue">Continue to setup</button>
+<button class="secondary" id="keep">Keep current pairing</button>
 </div>
 </div>
-<div class="route">
-<div>
-<svg viewBox="0 0 24 24" aria-hidden="true">
-<rect x="3" y="4" width="18" height="13" rx="2"/>
-<path d="M1 20h22"/>
-</svg>
-<span id="from">Computer</span>
+<div id="chooseRoute" hidden>
+<p id="plan" class="info"></p>
+<button id="check">Check setup</button>
 </div>
-<span class="line" id="transport">VPN</span>
-<div>
-<svg viewBox="0 0 24 24" aria-hidden="true">
-<rect x="6" y="2" width="12" height="20" rx="3"/>
-<path d="M10 19h4"/>
-</svg>
-<span id="to">iPhone</span>
+<div id="checks" hidden>
+<p id="identityHelp" class="help"></p>
+<label>iPhone Wi-Fi address<input id="lan" inputmode="decimal" autocomplete="off"></label>
+<button id="save" class="small secondary" hidden>Update Wi-Fi address</button>
+<div id="pairOptions">
+<label>Computer on the iPhone’s Wi-Fi<select id="near" aria-describedby="nearHint"></select></label>
+<p id="nearHint"></p>
+<p id="pairHint" aria-live="polite"></p>
+</div>
+<div class="buttons">
+<button id="pair" aria-describedby="pairHint nearHint" disabled>Start pairing</button>
+<button id="goBack" class="secondary">Back</button>
 </div>
 </div>
-<div id="apple">
-<button id="test" class="wide secondary" disabled>Test VPN connection</button>
-<button id="wifiTest" class="wide secondary" hidden disabled>Test Wi-Fi connection</button>
-<details id="setup">
-<summary id="setupTitle">Pair an iPhone</summary>
-<label>iPhone Wi-Fi address<input id="lan" inputmode="decimal" autocomplete="off">
-</label>
-<button id="save" class="small secondary">Update Wi-Fi address</button>
-<label>Discovery computer<select id="near">
-<option value="auto">Automatic</option>
-</select>
-</label>
-<p class="help" id="nearHint">
-</p>
-<p class="help">Keep this tab visible on a second screen. On the iPhone, open Settings → Privacy &amp; Security → Developer Mode.</p>
-<p class="help" id="pairHint" aria-live="polite"></p>
-<button id="pair" class="wide" aria-describedby="pairHint nearHint" disabled>Start iPhone pairing</button>
-</details>
 </div>
 <div id="droid" hidden>
 <section id="tools" hidden>
-<p class="help">The worker will download Google Platform-Tools into its private folder. No administrator access needed.</p>
+<p>RoamRun can download Google Platform-Tools into this worker’s private folder without administrator access.</p>
 <label><input id="terms" type="checkbox"> I accept the <a href="https://developer.android.com/tools/releases/platform-tools" target="_blank" rel="noopener noreferrer">Android SDK terms</a> for this computer.</label>
-<button id="install" class="wide" disabled>Download and use ADB</button>
+<button id="install" disabled>Download and use ADB</button>
 </section>
-
+<div id="androidAddress" hidden>
 <label>Connection<select id="route">
 <option value="wifi">Same Wi-Fi</option>
 <option value="zt">VPN · experimental</option>
-</select>
-</label>
+</select></label>
 <label id="addrLabel" for="address">Android Wi-Fi address</label>
 <input id="address" autocomplete="off" inputmode="decimal" placeholder="Phone IPv4">
-<label>Connection port<input id="connect" inputmode="numeric" maxlength="5" autocomplete="off">
-</label>
-<p class="help">Use the main port under Developer options → Wireless debugging. For VPN, use the phone’s managed IP instead of its Wi-Fi IP. Some devices accept Wi-Fi only.</p>
-<button id="reconnect" class="secondary wide" disabled>Reconnect paired phone</button>
-<div class="divider">
+<label>Connection port<input id="connect" inputmode="numeric" maxlength="5" autocomplete="off"></label>
+<p class="help" id="routeHint"></p>
+<div class="buttons">
+<button id="reconnect">Reconnect</button>
+<button id="nextAndroid">Continue to pairing</button>
 </div>
-<strong>Pair a new phone</strong>
-<p class="help">Choose “Pair device with pairing code” on Android. Keep that sheet open. Its port is different from the connection port.</p>
-<label>Pairing port<input id="port" inputmode="numeric" maxlength="5" autocomplete="off">
-</label>
-<label>Six-digit pairing code<input type="password" id="pin" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="••••••">
-</label>
-<button id="pairAndroid" class="wide" disabled>Pair Android</button>
+</div>
+<div id="androidCode" hidden>
+<label>Pairing port<input id="port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
+<label>Six-digit pairing code<input type="password" id="pin" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="••••••"></label>
+<p class="help">Use the separate pairing port shown with the six digits. Leave the pairing sheet open.</p>
+<div class="buttons">
+<button id="pairAndroid">Pair Android</button>
+<button id="addressBack" class="secondary">Back</button>
+</div>
+</div>
 </div>
 </div>
 </article>
 </main>
-<dialog id="modal">
+<dialog id="deviceDialog" aria-labelledby="deviceTitle">
+<form id="deviceForm">
+<div class="bar"><h2 id="deviceTitle">Add device</h2><button type="button" class="small secondary" id="deviceClose">Cancel</button></div>
+<p id="deviceError" role="alert" hidden></p>
+<label id="kindField">Device type<select id="kind">
+<option value="ios">iPhone</option><option value="android">Android</option>
+</select></label>
+<label>Display name<input id="nickname" autocomplete="off" maxlength="64" required placeholder="Work phone"></label>
+<div id="newAddresses">
+<label>iPhone VPN address<input id="newIp" inputmode="decimal" autocomplete="off" placeholder="Private IPv4"></label>
+<label>iPhone Wi-Fi address<input id="newLan" inputmode="decimal" autocomplete="off" placeholder="Current IPv4"></label>
+</div>
+<p id="deviceHelp"></p>
+<button type="submit" class="wide" id="deviceSave">Add device</button>
+</form>
+</dialog>
+<dialog id="modal" aria-labelledby="computerTitle">
 <div class="bar">
-<h2>Enroll computer</h2>
+<h2 id="computerTitle">Add computer</h2>
 <button class="secondary small" id="close">Close</button>
 </div>
 <p id="enrollError" role="alert" hidden></p>
+<form id="newComputer" hidden>
+<p>Choose a name and enter this computer’s address on the same VPN as the coordinator.</p>
+<label>Computer name<input id="computerName" autocomplete="off" maxlength="48" placeholder="Studio Mac" required></label>
+<label>VPN IPv4 address<input id="computerIp" inputmode="decimal" autocomplete="off" placeholder="Private IPv4" required></label>
+<p class="help">Use the computer’s stable VPN address. Its network must already allow TCP 41830 to the coordinator. Saving here leaves firewall rules unchanged.</p>
+<button type="submit" class="wide" id="saveComputer">Save and continue</button>
+<button type="button" class="wide secondary" id="existingComputer">Use an existing computer</button>
+</form>
+<p id="computerLimit" class="info" hidden></p>
 <div id="choose">
 <form id="lookupForm">
-<label for="workerPin">PIN on the computer</label>
+<label for="workerPin">Worker PIN from the computer</label>
 <div class="pinbar">
 <input id="workerPin" type="text" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000 000" required>
 <button id="lookup" type="submit">Review</button>
 </div>
-<p class="help">Enter six digits or scan the worker’s QR with your phone camera. Codes expire in five minutes.</p>
+<p class="help">Enter the worker’s six digits or scan its QR with your phone camera. The phone pairing code comes later. Codes expire in five minutes.</p>
 </form>
 <details id="getInstaller">
-<summary>Set up a new computer</summary>
+<summary>Set up the worker</summary>
 <label>Computer<select id="target"></select></label>
+<p id="joinHelp" class="help"></p>
 <label>Version<select id="platform">
 <option value="windows-x64">Windows · x64</option>
 <option value="macos-arm64">Mac · Apple silicon</option>
@@ -181,6 +195,7 @@
 <button id="download" class="wide">Download private installer</button>
 <p id="installHelp" class="help"></p>
 </details>
+<button id="newComputerButton" class="wide secondary">Add another computer</button>
 </div>
 <div id="preview" hidden>
 <h3 id="workerName"></h3>

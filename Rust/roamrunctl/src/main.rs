@@ -5,6 +5,8 @@
 macro_rules! note { ($($t:tt)*) => {{ let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", format_args!($($t)*))); }} }
 
 mod announce;
+mod pairing_offer;
+mod forward;
 mod device;
 mod hold;
 mod http;
@@ -451,16 +453,19 @@ fn introduce(a: Introduce) -> Result<(Option<String>, bool), String> {
                     }
                     Some(("ended", why)) => return Err(format!("the host: {}", ended(why))),
                     // Asked which device this is, before any offer: it pairs for device control.
-                    None if answer == "device?" => {
+                    None if (answer == "device?" && !a.network.forward)
+                        || (answer == "forward?" && a.network.forward && via_relay.is_some()) => {
                         say!("{} pairs for device control: programs there will be able to see {}'s screen and operate it.", far.dns, device.dns);
-                        // Nothing was begun there yet: closing without a word leaves it waiting.
-                        let Some((_, port, txt)) = announce::find_device(local, lan, &DEVICE_KEYS, Duration::from_secs(7)) else {
-                            return Err(format!("{}'s own announcement wasn't seen on this LAN. It announces once it is paired with something: pair it once first — with a Mac's Xcode, or with a machine on this Wi‑Fi (roamrunctl pair control --to {}) — then this", device.dns, short(&device.dns)));
-                        };
-                        let named = Device { name: a.save_as.clone().unwrap_or_else(|| short(&device.dns).to_string()), peer: device.dns.to_lowercase(), port, txt, v: 1 };
-                        let line = lines::device_line(&named);
-                        lines::device(&line).map_err(|why| format!("what the device announces can't be handed over ({why})"))?;
-                        w.send(&format!("device {line}"))?;
+                        if !a.network.forward {
+                            // Nothing was begun there yet: closing without a word leaves it waiting.
+                            let Some((_, port, txt)) = announce::find_device(local, lan, &DEVICE_KEYS, Duration::from_secs(7)) else {
+                                return Err(format!("{}'s own announcement wasn't seen on this LAN. It announces once it is paired with something: pair it once first — with a Mac's Xcode, or with a machine on this Wi‑Fi (roamrunctl pair control --to {}) — then this", device.dns, short(&device.dns)));
+                            };
+                            let named = Device { name: a.save_as.clone().unwrap_or_else(|| short(&device.dns).to_string()), peer: device.dns.to_lowercase(), port, txt, v: 1 };
+                            let line = lines::device_line(&named);
+                            lines::device(&line).map_err(|why| format!("what the device announces can't be handed over ({why})"))?;
+                            w.send(&format!("device {line}"))?;
+                        }
                         let offered = w.read(left)?;
                         match (offered.split_once(' '), wire::said(&offered)) {
                             (Some(("offer", line)), _) => {
@@ -528,10 +533,13 @@ fn introduce(a: Introduce) -> Result<(Option<String>, bool), String> {
     let service = if a.service.ends_with('.') { a.service.clone() } else { format!("{}.local.", a.service.trim_end_matches(".local")) };
     // Before anything is announced: the device would try a port nothing answers on.
     if let Some(z) = via_relay {
-        // Publish only the configured rendezvous. Never serve a phone socket
-        // or connect to a network address selected by the host's offer.
+        // The signed job chooses the transport, never the offered address.
         if attempt.is_none() || offer.port != wire::PORT { return Err("unexpected relay offer".into()); }
         let mut link = wire.ok_or("no authenticated discovery session")?;
+        if a.network.forward {
+            forward::run(z, &link, local, lan, &offer, a.deadline)?;
+            return Ok((None, true));
+        }
         let relay = z.relay().ok_or("missing rendezvous")?;
         discovery::publish(z, &mut link, local, relay.ip, &offer, a.deadline)?;
         say!("The host verified and saved the pairing.");

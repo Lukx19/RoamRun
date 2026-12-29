@@ -23,6 +23,8 @@ pub struct Options {
     require_relay: bool,
     #[arg(skip)]
     pub(crate) replace: bool,
+    #[arg(skip)]
+    pub(crate) forward: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -135,6 +137,7 @@ impl Options {
             identity: None,
             require_relay: false,
             replace,
+            forward: false,
         }
     }
     pub fn session(path: PathBuf, identity: PathBuf) -> Self {
@@ -143,6 +146,7 @@ impl Options {
             identity: Some(identity),
             require_relay: true,
             replace: false,
+            forward: false,
         }
     }
 

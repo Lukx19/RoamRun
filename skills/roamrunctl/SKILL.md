@@ -5,6 +5,10 @@ description: Use an iPhone or iPad from a Windows or Linux machine (or a Mac wit
 
 # roamrunctl
 
+The private Mac installer makes `roamrunctl` available in new terminals via
+`~/.local/bin`. Use the dashboard’s **+ Add computer** for new VPN addresses.
+Keep network policy unchanged unless the operator authorizes a change.
+
 For the discovery-only mode with no incoming TCP on the computers, use the [ZeroTier quick start](../../docs/zerotier.md). Run `pair start host` and `pair start near` only for a new pairing. Existing devices connect directly.
 
 For ZeroTier device control with the patched CLI, use

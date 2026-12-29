@@ -25,7 +25,9 @@ function advert(){
  return joinB([0,0,132,0,0,0,0,4,0,0,0,0],rr(service,12,name(title)),rr(title,33,joinB([0,0,0,0],u16(49152),name(alias))),
  rr(title,16,joinB(...fields.map(f=>joinB([f.length],f)))),rr(alias,1,[192,168,22,3]))
 }
-for(const action of ['pair','replace','local-pair','local-replace'])test('isolated Apple callback · '+action,{timeout:50000},async t=>{
+for(const scenario of ['pair','replace','local-pair','local-replace','forward','forward-replace','local-pair:close','forward:close'])test('isolated Apple callback · '+scenario,{timeout:50000},async t=>{
+ const [action,outcome]=scenario.split(':')
+ const forward=action.startsWith('forward')
  const local=action.startsWith('local-'),replace=action.endsWith('replace')
  const host=local?'near':'desk'
  const original=JSON.stringify({name:'phone',ip:'10.77.0.4',v:1,port:49152,pairing:'synthetic'})
@@ -65,12 +67,12 @@ for(const action of ['pair','replace','local-pair','local-replace'])test('isolat
  sock.bind(5353,'0.0.0.0');await once(sock,'listening')
  sock.setMulticastInterface('192.168.22.3')
  sock.addMembership('224.0.0.251','192.168.22.3');sock.setMulticastTTL(255)
- const repeat=setInterval(()=>sock.send(advert(),5353,'224.0.0.251'),300)
+ const repeat=!forward&&!local&&setInterval(()=>sock.send(advert(),5353,'224.0.0.251'),300)
  t.after(()=>{clearInterval(repeat);sock.close()})
  let discovered=false,port=41830
  sock.on('message',(packet,info)=>{
    if(info.address!=='192.168.22.2'||!packet.includes('_remotepairing-pairable-host'))return
-   if(local){
+   if(local||forward){
      const srv=packet.indexOf(Buffer.from([0,33,128,1]))
      if(srv<0||!packet.includes(Buffer.from([192,168,22,2])))return
      port=packet.readUInt16BE(srv+14)
@@ -82,12 +84,37 @@ for(const action of ['pair','replace','local-pair','local-replace'])test('isolat
  await wait(()=>owner().attempt.phase==='ready'||!owner().attempt.active,'missing ready event')
  assert.equal(owner().attempt.phase,'ready')
  await wait(()=>discovered,'no matching Wi-Fi announcement')
- const phone=connect({host:local?'192.168.22.2':policy.relay.ip,port,localAddress:local?policy.device.lan:policy.device.ip})
+ if(forward){
+   // The old raw phone slot must be closed, even from its assigned VPN source.
+   const wrong=connect({host:policy.relay.ip,port:41830,localAddress:policy.device.ip})
+   wrong.on('error',()=>{})
+   await new Promise(resolve=>wrong.once('close',resolve))
+   assert.equal(owner().attempt.phase,'ready')
+   assert.equal(owner().attempt.forward,true)
+ }
+ if((local||forward)&&!outcome){
+   const other=connect({host:'192.168.22.2',port,localAddress:'192.168.22.9'})
+   other.on('error',()=>{})
+   await once(other,'connect')
+   await new Promise(resolve=>other.once('close',resolve))
+   await wait(()=>owner().attempt.reason==='wrong-source','missing address mismatch')
+   assert.equal(owner().attempt.phase,'ready')
+ }
+ const phone=connect({host:local||forward?'192.168.22.2':policy.relay.ip,port,localAddress:local||forward?policy.device.lan:policy.device.ip})
  phone.on('error',()=>{})
  t.after(()=>phone.destroy());await once(phone,'connect')
+ if(outcome==='close'){
+   phone.end()
+   await wait(()=>!owner().attempt.active,'worker kept waiting for a PIN on a closed stream')
+   assert.equal(owner().attempt.reason,'before-pin-closed')
+   assert.equal(owner().review,false)
+   assert.equal(owner().attempt.code,false)
+   return
+ }
  function frame(obj){const body=JSON.stringify({message:{plain:{_0:obj}}});return joinB('RPPairing',u16(body.length),body)}
  phone.write(joinB(frame({request:{_0:{handshake:{_0:{hostOptions:{attemptPairVerify:false}}}}}}),frame({event:{_0:{pairingData:{_0:{data:'BgEBAAEA'}}}}})))
  await wait(()=>owner().attempt.code,'no sealed callback')
+ assert.equal(owner().attempt.reason,null)
  const sealed=c.owner({action:'open',id:job,secret:'tab'})
  assert(/^[0-9]{6}$/.test(key.open(sealed.box,job)))
  c.owner({action:'cancel',id:job})

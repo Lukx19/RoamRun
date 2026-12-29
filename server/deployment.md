@@ -46,7 +46,7 @@ ORIGIN=https://devices.example.internal:38444 ./roamrun-server
 | From | To | Purpose |
 | --- | --- | --- |
 | Workers | Server TCP 41830 | Signed polls and pairing |
-| iPhone | Server TCP 41830 | First introduction |
+| iPhone | Nearby worker, temporary Wi-Fi TCP port | One dashboard pairing |
 | Nearby computer | iPhone Wi-Fi | Local Bonjour discovery |
 | Owning worker | Phone | Direct connections using device ports |
 | Remote browser | Server TCP 38444 | Optional built-in HTTPS |

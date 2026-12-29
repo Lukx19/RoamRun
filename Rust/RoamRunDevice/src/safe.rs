@@ -181,7 +181,16 @@ pub struct Pairing(*mut RRPairing);
 unsafe impl Send for Pairing {}
 unsafe impl Sync for Pairing {}
 
+pub const BEFORE_PIN_TIMEOUT: &str = "phone did not request a code in time";
+pub const BEFORE_PIN_CLOSED: &str = "phone connection closed before a code was requested";
+
 impl Pairing {
+    /// Select dashboard semantics before sharing the handle with the accept thread.
+    pub fn single_attempt(&mut self) {
+        // SAFETY: this wrapper owns the allocation exclusively until shared.
+        unsafe { (*self.0).single_attempt = true; }
+    }
+
     /// Reuse the normal Apple negotiation over a single outbound rendezvous socket.
     /// No local TCP listener, including on loopback.
     pub fn from_outbound(name: &str, model: &str, host: &str, socket: std::net::TcpStream) -> Result<(Pairing, String), String> {

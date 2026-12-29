@@ -19,14 +19,17 @@ fn packet(key: &SigningKey, invite: &str) -> Value {
 }
 fn enroll(l: &mut Lab) -> SigningKey {
     let key = SigningKey::from_bytes(&[1; 32]);
-    let ip = l.policy.host.ip;
+    let ip = l.policy.host.as_ref().unwrap().ip;
     let r = l
         .owner(json!({"action":"invite","name":"desk"}), T)
         .unwrap();
     let offer: Value =
         serde_json::from_slice(&URL.decode(r["invitation"].as_str().unwrap()).unwrap()).unwrap();
     let p = packet(&key, field(&offer, "token").unwrap());
-    assert!(l.poll(l.policy.introducer.ip, &p, T).is_err());
+    assert!(
+        l.poll(l.policy.introducer.as_ref().unwrap().ip, &p, T)
+            .is_err()
+    );
     let response = l.poll(ip, &p, T).unwrap();
     let body = field(&response, "body").unwrap();
     verify_key(field(&offer["config"], "key").unwrap())
@@ -58,7 +61,7 @@ fn signed_enrollment_rejects_replay_tampering_and_stale_time() {
     let dir = tempdir().unwrap();
     let mut l = lab(dir.path());
     let key = enroll(&mut l);
-    let ip = l.policy.host.ip;
+    let ip = l.policy.host.as_ref().unwrap().ip;
     let mut p = packet(&key, "");
     assert!(l.poll(ip, &p, T + 30001).is_err());
     p["sig"] = json!(B64.encode([0; 64]));
@@ -76,7 +79,9 @@ fn one_dispatch_and_recovery_lock_survive_restart() {
     let request = json!({"action":"test","host":"desk","id":ID});
     l.owner(request.clone(), T).unwrap();
     for expect in [true, false] {
-        let r = l.poll(l.policy.host.ip, &packet(&key, ""), T).unwrap();
+        let r = l
+            .poll(l.policy.host.as_ref().unwrap().ip, &packet(&key, ""), T)
+            .unwrap();
         let reply: Value = serde_json::from_str(field(&r, "body").unwrap()).unwrap();
         assert_eq!(reply["launch"].is_object(), expect);
     }
@@ -113,6 +118,10 @@ fn android_target_and_code_constraints() {
     }
     l.owner(req.take(), T).unwrap();
     l.sweep(T + 12001);
+    assert_eq!(
+        l.owner(json!({"action":"status"}), T + 12001).unwrap()["attempt"]["phase"],
+        "expired"
+    );
     assert_eq!(l.current.unwrap().phase, "expired");
 }
 #[test]
@@ -134,7 +143,7 @@ fn display(l: &mut Lab, key: &SigningKey, token: &str, t: u64) -> Value {
     b["at"] = json!(t);
     r["body"] = json!(b.to_string());
     r["sig"] = json!(B64.encode(key.sign(format!("rr-worker-v1\n{b}").as_bytes()).to_bytes()));
-    let out = l.poll(l.policy.host.ip, &r, t).unwrap();
+    let out = l.poll(l.policy.host.as_ref().unwrap().ip, &r, t).unwrap();
     serde_json::from_str(field(&out, "body").unwrap()).unwrap()
 }
 fn request() -> String {
@@ -156,7 +165,7 @@ fn pin_requires_live_worker_explicit_review_and_matching_ticket() {
     assert_eq!(display(&mut l, &key, &request(), T + 2000)["pin"], pin);
     assert!(
         l.poll(
-            l.policy.host.ip,
+            l.policy.host.as_ref().unwrap().ip,
             &packet(&SigningKey::from_bytes(&[4; 32]), &request()),
             T + 2000
         )
@@ -255,7 +264,7 @@ fn routed_vpn_assignments_accept_host_routes_not_public_ips() {
 fn discovery_only_assigns_the_transport_slot_on_signed_enrollment() {
     let dir = tempdir().unwrap();
     let mut l = lab(dir.path());
-    let ip = l.policy.host.ip;
+    let ip = l.policy.host.as_ref().unwrap().ip;
     let key = SigningKey::from_bytes(&[9; 32]);
     let meta = l.owner(json!({"action":"discovery"}), T).unwrap();
     assert_eq!(
@@ -273,7 +282,10 @@ fn discovery_only_assigns_the_transport_slot_on_signed_enrollment() {
     assert!(l.poll(ip, &sign("", ""), T).is_err());
     assert!(l.poll(ip, &sign("another", &request), T).is_err());
     let p = sign("", &request);
-    assert!(l.poll(l.policy.introducer.ip, &p, T).is_err());
+    assert!(
+        l.poll(l.policy.introducer.as_ref().unwrap().ip, &p, T)
+            .is_err()
+    );
     let read = |r: Value| serde_json::from_str::<Value>(r["body"].as_str().unwrap()).unwrap();
     let d = read(l.poll(ip, &p, T).unwrap());
     assert_eq!(d["name"], "desk");
@@ -394,4 +406,528 @@ fn adb_setup_needs_consent_and_no_phone_or_url() {
     l.live.get_mut("desk").unwrap()["adb"] = json!(true);
     l.update("desk", &json!({"id":ID,"stage":"done"}), T);
     assert_eq!(l.current.unwrap().phase, "installed");
+}
+
+#[test]
+fn forwarding_requires_both_capabilities_and_only_host_can_certify_early_close() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    enroll(&mut l);
+    let req = pairing_job("forward-replace", "near");
+    l.live.get_mut("desk").unwrap()["canReplace"] = json!(true);
+    let mut near = l.live["desk"].clone();
+    near["near"] = json!(true);
+    l.live.insert("near".into(), near);
+    l.store.db.accounts.insert(
+        "near".into(),
+        B64.encode(SigningKey::from_bytes(&[2; 32]).verifying_key().as_bytes()),
+    );
+    assert!(l.owner(req.clone(), T).is_err());
+    l.live.get_mut("desk").unwrap()["canForward"] = json!(true);
+    assert!(l.owner(req.clone(), T).is_err());
+    l.live.get_mut("near").unwrap()["canForward"] = json!(true);
+    l.owner(req.clone(), T).unwrap();
+    let a = l.current.as_mut().unwrap();
+    assert!(a.forward);
+    assert_eq!(a.jobs.remove("desk").unwrap()["action"], "forward-replace");
+    assert_eq!(a.jobs.remove("near").unwrap()["action"], "forward");
+    a.contact = true;
+    a.phase = "contact";
+    let closed = json!({"id":ID,"stage":"before-pin-closed"});
+    l.update("near", &closed, T);
+    assert!(l.active().is_some());
+    l.update("desk", &closed, T);
+    assert!(l.active().is_none());
+    assert!(l.store.db.pending.is_none());
+    assert_eq!(l.owner(req.clone(), T).unwrap_err(), "duplicate");
+    let mut next = req;
+    next["id"] = json!("d".repeat(32));
+    l.owner(next, T).unwrap();
+    let a = l.current.as_mut().unwrap();
+    a.jobs.clear();
+    a.contact = true;
+    let id = a.id.clone();
+    l.update("desk",&json!({"id":id,"stage":"sealed","box":{"pub":B64.encode([4;65]),"iv":B64.encode([0;12]),"data":B64.encode([0;22])}}),T);
+    l.update("desk", &json!({"id":id,"stage":"before-pin-closed"}), T);
+    assert_eq!(l.active().unwrap().phase, "code");
+    l.update("desk", &json!({"id":id,"stage":"failed"}), T);
+    assert!(l.store.db.pending.is_some());
+}
+
+fn new_phone(l: &mut Lab) -> String {
+    let v = l
+        .owner(
+            json!({"action":"add-device","kind":"ios","label":"Work phone",
+        "ip":"10.77.0.44","lan":"192.168.22.44"}),
+            T,
+        )
+        .unwrap();
+    field(&v, "selected").unwrap().into()
+}
+fn status_for(l: &mut Lab, id: &str) -> Value {
+    l.owner(json!({"action":"status","deviceId":id}), T)
+        .unwrap()
+}
+
+#[test]
+fn legacy_registry_is_read_without_rewriting_and_renames_keep_identity() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    enroll(&mut l);
+    let account = l.store.db.accounts.clone();
+    let saved = json!({"address":"192.168.22.91","connect":32001,"overlay":false});
+    l.store.change(|db| {
+        db.android.insert("desk".into(), saved.clone());
+        db.lan = "192.168.22.7".parse().unwrap();
+    });
+    let path = dir.path().join("registry.json");
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&bytes)
+            .unwrap()
+            .get("iphones")
+            .is_none()
+    );
+    drop(l);
+    let mut l = lab(dir.path());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(status_for(&mut l, "ios")["device"]["lan"], "192.168.22.7");
+    assert_eq!(
+        status_for(&mut l, "android")["computers"][0]["android"],
+        saved
+    );
+    let id = new_phone(&mut l);
+    let original = status_for(&mut l, &id)["device"].clone();
+    assert_eq!(original["name"], id);
+    for (device, label) in [
+        ("ios", "My phone"),
+        ("android", "Tablet"),
+        (&id, "Work iPhone"),
+    ] {
+        l.owner(
+            json!({"action":"rename-device","deviceId":device,"label":label}),
+            T,
+        )
+        .unwrap();
+    }
+    drop(l);
+    let mut l = lab(dir.path());
+    let status = status_for(&mut l, &id);
+    assert_eq!(status["device"], original);
+    assert_eq!(status["profiles"][2]["label"], "Work iPhone");
+    assert_eq!(status_for(&mut l, "ios")["device"]["name"], "iphone");
+    assert_eq!(l.store.db.accounts, account);
+    assert_eq!(l.store.db.android["desk"], saved);
+}
+
+#[test]
+fn extra_iphone_requires_matching_signed_report_and_scopes_launch_and_recovery() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    let key = enroll(&mut l);
+    let id = new_phone(&mut l);
+    let ip = l.policy.host.as_ref().unwrap().ip;
+    let mut req = pairing_job("local-pair", "desk");
+    req["deviceId"] = json!(id);
+    assert_eq!(l.owner(req.clone(), T).unwrap_err(), "worker-profile");
+    let signed = |lan: &str| {
+        let mut p = packet(&key, "");
+        let mut b: Value = serde_json::from_str(field(&p, "body").unwrap()).unwrap();
+        b["canLocal"] = json!(true);
+        b["phones"] = json!({"ios":{"near":false,"ip":"10.77.0.4","lan":"192.168.22.3","saved":"saved"},
+            (id.as_str()):{"near":true,"ip":"10.77.0.44","lan":lan,"saved":"missing"}});
+        p["body"] = json!(b.to_string());
+        p["sig"] = json!(B64.encode(key.sign(format!("rr-worker-v1\n{b}").as_bytes()).to_bytes()));
+        p
+    };
+    l.poll(ip, &signed("192.168.22.44"), T).unwrap();
+    assert_eq!(status_for(&mut l, "ios")["computers"][0]["saved"], "saved");
+    assert_eq!(status_for(&mut l, &id)["computers"][0]["saved"], "missing");
+    assert_eq!(
+        l.owner(
+            json!({"action":"test","deviceId":id,"id":ID,"host":"desk"}),
+            T
+        )
+        .unwrap_err(),
+        "no-record"
+    );
+    l.owner(
+        json!({"action":"lan","deviceId":id,"lan":"192.168.22.45"}),
+        T,
+    )
+    .unwrap();
+    l.poll(ip, &signed("192.168.22.44"), T).unwrap();
+    assert_eq!(l.owner(req.clone(), T).unwrap_err(), "worker-profile");
+    l.poll(ip, &signed("192.168.22.45"), T).unwrap();
+    l.owner(req.clone(), T).unwrap();
+    assert_eq!(status_for(&mut l, "android")["selected"], id);
+    assert!(
+        l.owner(json!({"action":"cancel","id":ID,"deviceId":"ios"}), T)
+            .is_err()
+    );
+    assert!(
+        l.owner(
+            json!({"action":"rename-device","deviceId":id,"label":"Other"}),
+            T
+        )
+        .is_err()
+    );
+    let response = l.poll(ip, &signed("192.168.22.45"), T).unwrap();
+    let reply: Value = serde_json::from_str(field(&response, "body").unwrap()).unwrap();
+    assert_eq!(reply["phones"][&id]["name"], id);
+    assert_eq!(reply["launch"]["device"], reply["phones"][&id]);
+    assert_eq!(reply["launch"]["profile"]["device"]["lan"], "192.168.22.45");
+    assert_eq!(reply["device"]["name"], "iphone");
+    drop(l);
+    let mut l = lab(dir.path());
+    let review = status_for(&mut l, "ios");
+    assert_eq!(review["selected"], id);
+    assert!(
+        l.owner(json!({"action":"review","confirm":true}), T)
+            .is_err()
+    );
+    assert_eq!(review["review"], true);
+    assert!(
+        l.owner(
+            json!({"action":"review","deviceId":"ios","confirm":true}),
+            T
+        )
+        .is_err()
+    );
+    l.owner(json!({"action":"review","deviceId":id,"confirm":true}), T)
+        .unwrap();
+    assert_eq!(l.owner(req, T).unwrap_err(), "duplicate");
+}
+
+#[test]
+fn separate_android_endpoints_and_results_survive_switching() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    enroll(&mut l);
+    let id = l
+        .owner(
+            json!({"action":"add-device","kind":"android","label":"Work tablet"}),
+            T,
+        )
+        .unwrap()["selected"]
+        .clone();
+    let job = |device: Value, addr: &str, n: u8| {
+        json!({"action":"reconnect","host":"desk","deviceId":device,
+        "id":format!("{n:032x}"),"address":addr,"overlay":false,"connect":33001})
+    };
+    l.owner(job(json!("android"), "192.168.22.17", 1), T)
+        .unwrap();
+    l.finish("connected", T);
+    assert!(l.owner(job(id.clone(), "192.168.22.17", 2), T).is_err());
+    assert!(l.owner(job(id.clone(), "192.168.22.3", 2), T).is_err());
+    assert!(l.owner(job(json!("ios"), "192.168.22.18", 2), T).is_err());
+    l.owner(job(id.clone(), "192.168.22.18", 2), T).unwrap();
+    l.finish("connected", T);
+    l.owner(job(id.clone(), "192.168.22.19", 3), T).unwrap();
+    l.finish("failed", T);
+    let extra = id.as_str().unwrap();
+    let a = status_for(&mut l, "android");
+    let b = status_for(&mut l, extra);
+    assert_eq!(a["computers"][0]["lastResult"]["phase"], "connected");
+    assert_eq!(b["computers"][0]["lastResult"]["phase"], "failed");
+    assert_eq!(a["computers"][0]["android"]["address"], "192.168.22.17");
+    assert_eq!(b["computers"][0]["android"]["address"], "192.168.22.18");
+    drop(l);
+    let mut l = lab(dir.path());
+    assert_eq!(
+        status_for(&mut l, extra)["computers"][0]["android"]["address"],
+        "192.168.22.18"
+    );
+    l.owner(json!({"action":"revoke","name":"desk"}), T)
+        .unwrap();
+    assert!(l.store.db.android.is_empty());
+    assert!(l.store.db.androids[extra].is_empty());
+}
+
+#[test]
+fn reject_ambiguous_names_addresses_and_profile_types() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    let id = new_phone(&mut l);
+    for (ip, lan) in [
+        ("10.77.0.2", "192.168.22.5"),
+        ("10.77.0.44", "192.168.22.5"),
+        ("10.77.0.26", "192.168.22.3"),
+        ("10.77.0.26", "192.168.22.44"),
+        ("10.77.0.26", "10.77.0.51"),
+        ("10.70.0.26", "192.168.22.9"),
+        ("8.8.8.8", "192.168.22.9"),
+    ] {
+        assert!(
+            l.owner(
+                json!({"action":"add-device","kind":"ios","label":"Other","ip":ip,"lan":lan}),
+                T
+            )
+            .is_err()
+        );
+    }
+    for name in ["", "../work", "Work PHONE", "iphone", "Bad\nname"] {
+        assert!(
+            l.owner(
+                json!({"action":"add-device","kind":"android","label":name}),
+                T
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        l.owner(
+            json!({"action":"lan","deviceId":"android","lan":"192.168.22.8"}),
+            T
+        )
+        .is_err()
+    );
+    assert!(
+        l.owner(json!({"action":"status","deviceId":"../test"}), T)
+            .is_err()
+    );
+    assert!(
+        l.owner(
+            json!({"action":"lan","deviceId":id,"lan":"192.168.22.3"}),
+            T
+        )
+        .is_err()
+    );
+    assert!(
+        l.owner(
+            json!({"action":"rename-device","deviceId":id,"label":"Other","ip":"10.77.0.9"}),
+            T
+        )
+        .is_err()
+    );
+    assert_eq!(l.store.db.iphones.len(), 1);
+    assert!(l.store.db.androids.is_empty());
+}
+
+#[test]
+fn forwarding_binds_both_workers_to_the_same_named_phone() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    enroll(&mut l);
+    let id = new_phone(&mut l);
+    let mut req = pairing_job("forward", "near");
+    req["deviceId"] = json!(id);
+    let mut near = l.live["desk"].clone();
+    near["near"] = json!(true);
+    near["canForward"] = json!(true);
+    l.live.insert("near".into(), near);
+    l.store.db.accounts.insert(
+        "near".into(),
+        B64.encode(SigningKey::from_bytes(&[2; 32]).verifying_key().as_bytes()),
+    );
+    let desk = l.live.get_mut("desk").unwrap();
+    desk["canForward"] = json!(true);
+    desk["phones"] = json!({"ios":{"near":false,"ip":"10.77.0.4","lan":"192.168.22.3","saved":"saved"},
+        (id.as_str()):{"ip":"10.77.0.44","lan":"192.168.22.44","saved":"missing","near":false}});
+    assert_eq!(l.owner(req.clone(), T).unwrap_err(), "no-nearby");
+    let near = l.live.get_mut("near").unwrap();
+    near["phones"] = json!({(id.as_str()):{"ip":"10.77.0.44","lan":"192.168.22.43","saved":"missing","near":true}});
+    assert_eq!(l.owner(req.clone(), T).unwrap_err(), "no-nearby");
+    l.live.get_mut("near").unwrap()["phones"][&id]["lan"] = json!("192.168.22.44");
+    l.owner(req, T).unwrap();
+    let a = l.active().unwrap();
+    let phone = l.device(&id).unwrap();
+    assert_eq!(a.phone_ip, Some(phone.ip));
+    for host in ["near", "desk"] {
+        let job = &a.jobs[host];
+        assert_eq!(job["deviceId"], id);
+        assert_eq!(job["profile"]["device"], json!(phone));
+        assert_eq!(job["device"], json!(phone));
+    }
+    assert!(l.owner(json!({"action":"cancel","id":ID}), T).is_err());
+    l.owner(json!({"action":"cancel","id":ID,"deviceId":id}), T)
+        .unwrap();
+    assert_eq!(status_for(&mut l, "ios")["computers"][0]["saved"], "saved");
+    l.owner(
+        json!({"action":"lan","deviceId":id,"lan":"192.168.22.48"}),
+        T,
+    )
+    .unwrap();
+    let updated = status_for(&mut l, &id);
+    assert!(updated["attempt"].is_null());
+    assert!(updated["computers"][0]["lastResult"].is_null());
+}
+
+#[test]
+fn explicit_vpn_addresses_and_profile_limits_apply_after_restart() {
+    let dir = tempdir().unwrap();
+    let policy = || {
+        let mut p: registry::Policy =
+            serde_json::from_str(include_str!("../policy.example.json")).unwrap();
+        p.iphone_vpn = (1..=8).map(|i| Ipv4Addr::new(10, 80, 0, i)).collect();
+        p
+    };
+    let mut l = Lab::new(policy(), dir.path()).unwrap();
+    enroll(&mut l);
+    assert!(
+        l.owner(json!({"action":"lan","lan":"10.80.0.1"}), T)
+            .is_err()
+    );
+    assert!(l.owner(json!({"action":"reconnect","id":ID,"host":"desk","address":"10.80.0.1","overlay":false,"connect":33123}),T).is_err());
+    let add = |i: u8| json!({"action":"add-device","kind":"ios","label":format!("Mobile {i}"),"ip":format!("10.80.0.{i}"),"lan":format!("192.168.55.{i}")});
+    assert!(l.owner(add(9), T).is_err());
+    for i in 1..=7 {
+        l.owner(add(i), T).unwrap();
+        l.owner(
+            json!({"action":"add-device","kind":"android","label":format!("Tablet {i}")}),
+            T,
+        )
+        .unwrap();
+    }
+    drop(l);
+    let mut l = Lab::new(policy(), dir.path()).unwrap();
+    assert_eq!(l.store.db.catalog().len(), 16);
+    assert_eq!(l.owner(add(8), T).unwrap_err(), "device-limit");
+    assert_eq!(
+        l.owner(
+            json!({"action":"add-device","kind":"android","label":"Tablet 8"}),
+            T
+        )
+        .unwrap_err(),
+        "device-limit"
+    );
+}
+
+#[test]
+fn dashboard_adds_a_computer_and_requires_source_pin_and_proof_before_use() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    enroll(&mut l);
+    let account = l.store.db.accounts.clone();
+    let ip: Ipv4Addr = "10.77.0.83".parse().unwrap();
+    let add = json!({"action":"add-computer","name":"studio-mac","ip":ip,"deviceId":"android"});
+    let remove = json!({"action":"remove-computer","name":"studio-mac","ip":ip});
+    let key = SigningKey::from_bytes(&[8; 32]);
+    let signed = |alias: &str, invite: &str| {
+        let mut b: Value =
+            serde_json::from_str(packet(&key, invite)["body"].as_str().unwrap()).unwrap();
+        b["ip"] = json!(ip);
+        b["name"] = json!(alias);
+        let body = b.to_string();
+        json!({"body":body,"sig":B64.encode(key.sign(format!("rr-worker-v1\n{body}").as_bytes()).to_bytes())})
+    };
+    let code = format!("code-v1:{}", URL.encode([7; 24]));
+    assert!(l.poll(ip, &signed("", &code), T).is_err());
+    let v = l.owner(add.clone(), T).unwrap();
+    assert_eq!(v["computers"][2]["managed"], true);
+    assert_eq!(v["computers"][2]["enrollmentIp"], json!(ip));
+    assert_eq!(v["selected"], "android");
+    assert_eq!(l.store.db.accounts, account);
+    assert_eq!(
+        l.owner(json!({"action":"profile","name":"studio-mac"}), T)
+            .unwrap()["ip"],
+        json!(ip)
+    );
+    assert!(l.owner(add, T).is_err());
+    drop(l);
+    let mut l = lab(dir.path());
+    assert!(
+        l.poll("10.77.0.84".parse().unwrap(), &signed("", &code), T)
+            .is_err()
+    );
+    assert!(l.poll(ip, &signed("desk", &code), T).is_err());
+    let reply = |v: Value| serde_json::from_str::<Value>(v["body"].as_str().unwrap()).unwrap();
+    let display = reply(l.poll(ip, &signed("", &code), T).unwrap());
+    assert_eq!(display["state"], "display");
+    assert_eq!(display["name"], "studio-mac");
+    assert_eq!(l.store.db.accounts, account);
+    assert!(l.owner(remove.clone(), T).is_err());
+    let proof = l
+        .owner(json!({"action":"lookup","pin":display["pin"]}), T)
+        .unwrap();
+    assert!(
+        l.owner(
+            json!({"action":"confirm","name":"studio-mac","ticket":"wrong"}),
+            T
+        )
+        .is_err()
+    );
+    l.owner(
+        json!({"action":"confirm","name":"studio-mac","ticket":proof["ticket"]}),
+        T,
+    )
+    .unwrap();
+    drop(l);
+    let mut l = lab(dir.path());
+    assert_eq!(
+        reply(l.poll(ip, &signed("studio-mac", ""), T).unwrap())["state"],
+        "approved"
+    );
+    assert!(l.owner(remove.clone(), T).is_err());
+    l.owner(json!({"action":"revoke","name":"studio-mac"}), T)
+        .unwrap();
+    l.owner(remove, T).unwrap();
+    assert!(l.poll(ip, &signed("", &code), T).is_err());
+    drop(l);
+    let l = lab(dir.path());
+    assert_eq!(l.store.db.accounts, account);
+    assert_eq!(l.policy.computers().count(), 2);
+}
+
+#[test]
+fn roster_can_start_empty_and_refuses_duplicate_or_invalid_entries() {
+    let dir = tempdir().unwrap();
+    let mut p: Value = serde_json::from_str(include_str!("../policy.example.json")).unwrap();
+    p.as_object_mut().unwrap().remove("host");
+    p.as_object_mut().unwrap().remove("introducer");
+    let mut l = Lab::new(serde_json::from_value(p).unwrap(), dir.path()).unwrap();
+    assert!(
+        status_for(&mut l, "ios")["computers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let phone = new_phone(&mut l);
+    let add = |name: &str, ip: &str| json!({"action":"add-computer","name":name,"ip":ip});
+    for name in ["", "../no", "1", "Big", "mac one", "hub", "iphone", &phone] {
+        assert!(l.owner(add(name, "10.77.0.20"), T).is_err());
+    }
+    for ip in [
+        "8.8.8.8",
+        "127.0.0.1",
+        "10.77.0.1",
+        "10.77.0.4",
+        "192.168.22.3",
+        "10.77.0.44",
+        "192.168.22.44",
+        "10.77.0.10:123",
+    ] {
+        assert!(l.owner(add("pc", ip), T).is_err());
+    }
+    l.owner(add("first", "100.90.4.3"), T).unwrap();
+    assert!(l.owner(add("duplicate", "100.90.4.3"), T).is_err());
+    assert!(l.owner(add("first", "100.90.4.5"), T).is_err());
+    for i in 1..32 {
+        l.owner(add(&format!("pc-{i}"), &format!("10.99.0.{i}")), T)
+            .unwrap();
+    }
+    assert_eq!(
+        l.owner(add("full", "10.99.0.80"), T).unwrap_err(),
+        "computer-limit"
+    );
+}
+
+#[test]
+fn computer_changes_respect_pending_review_and_static_policy() {
+    let dir = tempdir().unwrap();
+    let mut l = lab(dir.path());
+    assert!(
+        l.owner(
+            json!({"action":"remove-computer","name":"desk","ip":"10.77.0.2"}),
+            T
+        )
+        .is_err()
+    );
+    enroll(&mut l);
+    let add = json!({"action":"add-computer","name":"new","ip":"10.77.0.74"});
+    l.owner(json!({"action":"test","host":"desk","id":ID}), T)
+        .unwrap();
+    assert_eq!(l.owner(add.clone(), T).unwrap_err(), "busy");
+    l.finish("review", T);
+    assert_eq!(l.owner(add, T).unwrap_err(), "busy");
 }
