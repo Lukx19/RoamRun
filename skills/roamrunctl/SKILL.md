@@ -5,6 +5,10 @@ description: Use an iPhone or iPad from a Windows or Linux machine (or a Mac wit
 
 # roamrunctl
 
+On macOS, the dashboard worker may offer **Review Settings** at startup.
+For nearby iPhone pairing, let the owner allow the selected worker in
+Network → Firewall → Options. Never change firewall policy automatically.
+
 For the discovery-only mode with no incoming TCP on the computers, use the [ZeroTier quick start](../../docs/zerotier.md). Run `pair start host` and `pair start near` only for a new pairing. Existing devices connect directly.
 
 For ZeroTier device control with the patched CLI, use

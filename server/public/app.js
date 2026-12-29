@@ -1,8 +1,15 @@
 const $=id=>document.getElementById(id)
-const text=(id,value)=>{$(id).textContent=value}
-const show=(id,yes)=>{$(id).hidden=!yes}
+const text=(id,value)=>{if($(id).textContent!==value)$(id).textContent=value}
+// Apply visibility once per render so polling never blurs fields being edited.
+let visibility=null
+const show=(id,yes)=>{
+ if(visibility)visibility.set(id,!!yes)
+ else $(id).hidden=!yes
+}
 const make=(tag,content,cls='')=>{const el=document.createElement(tag);el.className=cls;el.textContent=content;return el}
 const label=name=>name==='iphone'?'iPhone':name.replaceAll('-',' ')
+const profile=()=>state?.profiles?.find(d=>d.id===selected)
+const targetName=()=>profile()?.label||label(state.device.name||'iphone')
 const enc=new TextEncoder()
 const b64=data=>btoa(String.fromCharCode(...new Uint8Array(data)))
 const bytes=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0))
@@ -24,17 +31,24 @@ async function encrypt(id,remote,digits){
   try{return {pub:await pub(k),iv:b64(iv),data:b64(await crypto.subtle.encrypt(alg(id,iv),key,digits))}}
   finally{digits.fill(0)}
 }
-const errors={'invalid-code':'Invalid or expired PIN. Check the worker screen.','rate-limited':'Too many incorrect codes. Wait five minutes and reopen the installer.',busy:'Finish or review the previous attempt first.',offline:'The selected computer is offline.',denied:'Request refused. Check the current enrollment and try again.',
-  'already-saved':'A pairing was saved. Check the selected computer and use Replace pairing.','no-nearby':'No other enrolled worker has a direct route to the Wi-Fi address.',
+const errors={
+  'device-name':'Choose a unique, short device name with letters and numbers.',
+  'device-address':'Use distinct private addresses. Check the VPN range and other device profiles.',
+  'device-limit':'This server supports eight profiles of each type.',
+  'unknown-device':'The device profile is unavailable. Reload the dashboard.',
+  'worker-profile':'Wait for the updated worker to report this phone’s status.',
+  'invalid-code':'Invalid or expired PIN. Check the worker screen.','rate-limited':'Too many incorrect codes. Wait five minutes and reopen the installer.',busy:'Finish or review the previous attempt first.',offline:'The selected computer is offline.',denied:'Request refused. Check the current enrollment and try again.',
+  'already-saved':'A pairing was saved. Check the selected computer and choose Pair again.','no-nearby':'No other enrolled worker has a direct route to the Wi-Fi address.',
   'no-record':'No matching unencrypted local record.','no-adb':'Install Android SDK Platform Tools on the selected worker first.',
   'check-network':'Check the selected Wi-Fi or VPN network.','check-address':'Check the phone’s private IPv4 address and connection port.',
   'check-ports':'Use two different current wireless debugging ports. Reopen the pairing sheet if its code expired.'}
 const lost='Dashboard unavailable. Check your connection and sign in again.'
 const alert=msg=>{text('alert',msg);show('alert',!!msg)}
-let state,busy=false,reading=false,display=null,mode='ios',timer=0,stamp=0,owner=''
+let selected='ios',editing=null
+let state,busy=false,reading=false,display=null,mode='ios',timer=0,stamp=0,owner='',page='home',expectedRecord=null,lanDirty=false
 const worker=()=>state?.computers.find(r=>r.name===$('host').value)
 const clearCode=()=>{clearTimeout(timer);text('digits','');show('digits',false);$('pin').value=''}
-function privacy(){clearCode();if($('modal').open)$('modal').close();resetPreview()}
+function privacy(){if($('deviceDialog').open)$('deviceDialog').close();clearCode();$('port').value='';$('terms').checked=false;if($('modal').open)$('modal').close();resetPreview()}
 document.addEventListener('visibilitychange',()=>{if(document.hidden){clearCode()}else refresh()})
 window.addEventListener('pagehide',()=>{privacy();display=null})
 async function request(data){
@@ -52,150 +66,26 @@ function options(id,values){
  if(values.some(([v])=>v===prev))el.value=prev
  el.dataset.key=key
 }
-const records={missing:'No pairing saved on this computer',saved:'Test the connection or choose Replace pairing below. A nearby computer only helps with pairing.',blocked:'Record inaccessible',conflict:'Existing alias or address differs',locked:'Passphrase required locally',unknown:'Checking local record…'}
-const appleAction=a=>['pair','local-pair','test','test-wifi'].includes(a?.action)
-function controls(){
- const h=worker(),active=state?.attempt?.active
- const stop=busy||!state||active||state.review
- const available=!stop&&h?.online
- const candidates=state?.computers.filter(c=>c.online&&c.name!==h?.name&&c.near)??[]
- const local=!!(h?.online&&h.near&&h.canLocal)
- const choices=candidates.map(c=>[c.name,label(c.name)])
- if(local)choices.unshift([':self','This computer · Wi-Fi'])
- if(!choices.length)choices.push(['','No discovery computer available'])
- if(owner!==h?.name){$('near').value='';delete $('near').dataset.key;$('terms').checked=false}
- options('near',choices)
- const here=$('near').value===':self'
- const forward=!!(h?.canForward&&candidates.find(c=>c.name===$('near').value)?.canForward)
- const changed=$('lan').value!==state?.device.lan
- text('nearHint',changed?'Update the Wi-Fi address to check available computers.':
-   here?'This computer will advertise on Wi-Fi and accept only the configured phone during pairing.':
-   forward?label($('near').value)+' accepts the configured iPhone on Wi-Fi only for this attempt. '+label(h.name)+' receives the pairing through the coordinator and saves it locally.':
-   candidates.length?'Update both workers to use Wi-Fi forwarding.':
-   h?.near&&!h.canLocal?'Update the selected worker to pair directly on Wi-Fi.':'Check the iPhone’s Wi-Fi address and keep a worker on the same network.')
- const apple=mode==='ios', saved=apple&&h?.saved==='saved', ready=h?.online&&(apple?saved:h.adb)
- const phone=apple?label(state?.device?.name||'iphone'):'Android'
- const a=state?.attempt
- const relevant=!!a&&a.host===h?.name&&apple===appleAction(a)
- show('attempt',!!(state?.review||active||relevant))
- const localAttempt=relevant&&['test-wifi','local-pair'].includes(a.action)
- const path=apple?(localAttempt||(!relevant&&here)?'Wi-Fi':'VPN'):$('route').value==='zt'?'VPN':'Wi-Fi'
- text('device',phone);text('network',apple?'Device control':'Wireless debugging')
- text('from',h?label(h.name):'Computer');text('to',phone);text('transport',path)
- const verified=relevant&&a.phase==='connected'&&h?.online&&(!apple||saved)
- $('notice').className='info'+(verified?' verified':'');text('symbol',verified?'✓':'i')
- text('summary',!state?'Connecting…':!h?'Enroll a computer':!h.online?'Computer offline':verified?'Last connection verified':ready?(apple?'Pairing saved':'ADB available'):apple?'Set up device control':'ADB unavailable')
- text('record',!h?'Choose + to add a worker for this device.':!h.online?'Open the worker on '+label(h.name)+'.':apple?records[h.saved]:h.adb?'Use the ports shown under Wireless debugging.':h.canInstall?'Set up ADB below before requesting a phone code.':'Update the worker or install Android SDK Platform Tools on the selected computer.')
- $('transport').className=verified?'line verified':'line'
- for(const k of ['ios','android'])$(k).disabled=!!active
- $('enroll').disabled=busy||!state||active||!state.computers.some(r=>!r.enrolled)
- $('save').disabled=stop||!$('lan').value
- $('test').disabled=!available||h.saved!=='saved'
- show('wifiTest',local&&saved)
- $('wifiTest').disabled=!available||!local||!saved||changed
- $('host').disabled=$('near').disabled=$('lan').disabled=!!stop
- const reason=state?.review?'Check both devices before starting another round.':active?'Finish the current operation first.':
-   !h?.online?'Choose an online computer.':changed?'Save the updated Wi-Fi address first.':
-   !choices[0][0]?'A discovery computer is required.':!here&&!forward?'Update both workers to use Wi-Fi forwarding.':saved&&!h.canReplace?'Update the selected worker to replace a pairing.':
-   !saved&&h.saved!=='missing'?(records[h.saved]||'Checking the local record…'):''
- text('setupTitle',saved?'Replace pairing':'Pair an iPhone')
- text('pairHint',reason||(saved?'The old record stays on '+label(h.name)+' until the new connection is verified. A local backup is kept. The phone can replace its trust during pairing.':''))
- text('pair',saved?'Replace pairing':here?'Start Wi-Fi pairing':'Start iPhone pairing')
- $('pair').disabled=!available||!!reason
- show('tools',!!h?.canInstall&&!h.adb)
- $('install').disabled=!available||!h.canInstall||h.adb||!$('terms').checked
- $('pairAndroid').disabled=$('reconnect').disabled=!available||!h.adb
- for(const id of ['cancel','review','open'])$(id).disabled=busy
- if(h&&owner!==h.name){
-   owner=h.name
-   const a=h.android
-   $('address').value=a?.address??'';$('connect').value=a?.connect??''
-   $('route').value=a?.overlay?'zt':'wifi'
-   clearCode();route()
- }
-}
-function route(){text('addrLabel',$('route').value==='zt'?'Android VPN address':'Android Wi-Fi address')}
 function enroll(name){
  resetPreview();$('getInstaller').open=!!name
  options('target',state.computers.filter(c=>!c.enrolled).map(c=>[c.name,label(c.name)]))
  if(name)$('target').value=name
  if($('target').value){$('modal').showModal();if(!name)$('workerPin').focus()}else alert('No computer is available for enrollment.')
 }
-function render(j){
- state=j
- text('health','Private · Online');$('health').className='pill on'
- const rows=j.computers
- text('count',rows.filter(r=>r.online).length+' online')
- const list=$('peers')
- const key=JSON.stringify(rows.map(({last,wrap,...rest})=>rest))
- if(key!==list.dataset.key){
-   list.dataset.key=key
-   list.replaceChildren(...rows.map(r=>{
-     const row=make('div','','row'),top=make('div','','bar')
-     top.append(make('strong',label(r.name)),make('span',r.online?'Online':r.enrolled?'Offline':r.awaitingCode?'Pending':'Not enrolled',r.online?'pill on':'pill'))
-     row.append(top)
-     if(r.platform)row.append(make('small',[r.platform,r.arch,r.revision?.slice(0,7),r.near?'Near iPhone':'',r.adb?'ADB':''].filter(Boolean).join(' · ')))
-     const btn=make('button',r.enrolled?'Revoke':r.awaitingCode?'Enter PIN':'Enroll','small secondary')
-     btn.onclick=()=>{
-       if(r.enrolled){if(confirm('Revoke '+label(r.name)+'? Its saved phone pairings stay on that computer.'))act('revoke',{name:r.name})}
-       else enroll(r.awaitingCode?undefined:r.name)
-     }
-     row.append(btn)
-     return row
-   }))
- }
- const hosts=rows.filter(c=>c.enrolled).sort((a,b)=>Number(b.online)-Number(a.online))
- options('host',hosts.length?hosts.map(c=>[c.name,label(c.name)+(c.online?'':' · offline')]):[['','Enroll a computer first']])
-
- if(!$('lan').value&&document.activeElement!==$('lan'))$('lan').value=j.device.lan
- const a=j.attempt
- if((!a||!a.active||display?.id!==a.id)&&display){clearCode();display=null}
-
- const failures={
-   'wrong-source':'A connection came from another address. Check the iPhone’s current Wi-Fi address. Still waiting for the configured phone.',
-   'listener-failed':'The nearby computer could not listen on its Wi-Fi address. Check its local connection.',
-   'route-failed':'The Wi-Fi or VPN route changed. Check both connections and try again.',
-   'bonjour-failed':'Bonjour registration failed. Allow Local Network access on the nearby computer and try again.',
-   'relay-failed':'The nearby computer could not reach the pairing relay. Check its VPN connection.',
-   'before-pin-closed':'The iPhone connection ended before a PIN was generated. Reopen Developer Mode and start a fresh attempt.',
-   'before-pin-timeout':'The phone connected but did not request a PIN in time. Reopen Developer Mode and try again.',
-   'display-failed':'The worker could not protect the PIN for this tab.',
-   'verify-failed':'The worker could not verify and save the new pairing. Check the direct connection.'
- }
- const phases={verifying:'Verifying new pairing',installing:'Downloading Android tools',installed:'ADB installed',starting:'Starting workers',discovering:'Preparing discovery',ready:'Ready on Wi-Fi',contact:'Waiting for the iPhone to request a PIN',checking:'Checking connection',code:'Pairing code',connected:'Connection verified',failed:'Could not complete',review:'Check both devices',expired:'Round expired',cancelled:'Round ended'}
- const testFailed=a?.phase==='failed'&&['test','test-wifi'].includes(a.action)
- text('phase',j.review?'Check both devices':testFailed?(a.action==='test'?'VPN connection test failed':'Wi-Fi connection test failed'):phases[a?.phase]||'')
- text('timer',a?.active?Math.max(0,Math.ceil((a.ends-Date.now())/1000))+'s remaining':'')
- let hint=a?label(a.host)+(a.near?(a.forward?' · Wi-Fi via ':' · Discovery via ')+label(a.near):''):''
- if(j.review)hint=(failures[a?.reason]?failures[a.reason]+' ':'')+(a?.paired?'Android accepted the code. Check the connection port and reconnect. ':'')+'The result is uncertain. Check the phone and computer for a saved pairing before trying again.'
- else if(failures[a?.reason])hint+=' · '+failures[a.reason]
- else if(a?.phase==='contact')hint+=' · Keep Developer Mode open. A connection alone does not generate a code.'
- else if(a?.phase==='ready')hint+=' · Choose the worker in Developer Mode.'
- else if(a?.phase==='connected')hint+=' · Direct connection succeeded.'
- else if(testFailed)hint+=a.action==='test'?' · Unlock the iPhone and check its VPN. This test connects directly. To start fresh, use Replace pairing.':' · Check the phone’s Wi-Fi address, unlock it and try again.'
- else if(a?.phase==='failed'&&a.action==='install-adb')hint+=' · Check access to Google’s download server and available disk space.'
- else if(a?.phase==='failed')hint+=' · Check worker availability and device settings.'
- else if(a?.code&&display?.key)hint+=' · Select Show code once, then enter it on the iPhone.'
- else if(a?.code&&!display)hint+=' · Only the original tab can show the code. Reloading loses the key.'
- else if(a?.phase==='code'&&!a.code)hint+=' · Code consumed or expired.'
- text('hint',hint)
- show('open',!!a?.code&&display?.id===a?.id&&!!display?.key)
- show('cancel',!!a?.active);show('review',j.review)
- controls()
-}
 async function refresh(){
  if(reading||busy||document.hidden)return
  reading=true
  const before=stamp
- try{const j=await request({action:'status'});if(stamp===before){render(j);updatePreview();showScanned();if($('alert').textContent===lost)alert('')}}
+ try{const j=await request(state?.profiles||selected!=='ios'?{action:'status',deviceId:selected}:{action:'status'});if(stamp===before){render(j);updatePreview();showScanned();if($('alert').textContent===lost)alert('')}}
  catch{if(stamp===before){state=null;privacy();show('open',false);controls();$('health').className='pill';text('health','Offline');alert(lost)}}
  finally{reading=false}
 }
 async function act(action,extra={}){
- if(busy)return
+ if(busy||!state)return
  busy=true;stamp++;alert('');controls()
  try{
    const body={action,...extra}
+   if(state.profiles&&!['add-device','confirm','revoke'].includes(action))body.deviceId=selected
    const pairing=['forward','forward-replace','local-pair','local-replace'].includes(action)
    if(pairing||['test','test-wifi','install-adb','android','reconnect'].includes(action)){
      const h=worker()
@@ -222,16 +112,32 @@ async function act(action,extra={}){
      const b=j.box,secret=await aes(body.id,key,b.pub)
      const v=new Uint8Array(await crypto.subtle.decrypt(alg(body.id,bytes(b.iv)),secret,bytes(b.data)))
      try{
-       if(document.hidden||j.until<=Date.now()||v.length!==6||!v.every(n=>n>=48&&n<=57))throw Error('Code unavailable.')
+       if(document.hidden||display?.id!==body.id||j.until<=Date.now()||v.length!==6||!v.every(n=>n>=48&&n<=57))throw Error('Code unavailable.')
        text('digits',new TextDecoder().decode(v));show('digits',true)
        timer=setTimeout(clearCode,Math.min(30000,j.until-Date.now()))
      }finally{v.fill(0)}
    }else{
      if(action==='confirm')$('modal').close()
-     render(j)
-     if(body.host)$('attempt').scrollIntoView({block:'nearest'})
+     if(action==='add-device'||action==='rename-device')$('deviceDialog').close()
+     if(action==='lan'){
+       lanDirty=false
+       if(page==='address')resetFlow()
+     }
+     if(body.host||action==='review'||action==='cancel')resetFlow()
+     if(['confirm','revoke'].includes(action)&&state.profiles&&selected!=='ios'){
+       render(await request({action:'status',deviceId:selected}))
+     }else render(j)
+     if(action==='confirm'){ $('host').value=body.name; controls() }
+     if(body.host||action==='review')focusStep()
    }
- }catch(e){if($('modal').open)$('modal').close();alert(e.message||lost)}
+ }catch(e){
+   if($('deviceDialog').open&&e.message!==lost){
+     text('deviceError',e.message||lost);show('deviceError',true);return
+   }
+   if($('modal').open)$('modal').close()
+   if(e.message===lost){state=null;privacy();display=null;text('health','Offline');$('health').className='pill'}
+   alert(e.message||lost)
+ }
  finally{busy=false;controls();refresh()}
 }
 // The QR fragment stays in the browser. Scanning never approves a worker.
@@ -242,7 +148,7 @@ function takeFragment(){
  scanned=match?.[1]||''
 }
 function showScanned(){
- if(!scanned||!state||state.attempt?.active)return
+ if(!scanned||!state||state.attempt?.active||state.review)return
  const code=scanned;scanned=''
  enroll()
  if($('modal').open){$('workerPin').value=code;lookupCode()}
@@ -316,24 +222,497 @@ $('download').onclick=async()=>{
 $('enroll').onclick=()=>enroll()
 $('close').onclick=()=>$('modal').close()
 $('modal').onclose=resetPreview
-$('host').onchange=controls
-$('route').onchange=()=>{route();$('address').value='';clearCode();controls()}
-$('lan').oninput=controls
+
+const records={
+ blocked:'The worker cannot read this pairing. Check file access on the computer.',
+ conflict:'The saved name or address differs. Check the device on the computer before continuing.',
+ locked:'Unlock the saved pairing locally on the computer.',
+ unknown:'Waiting for the worker to check its saved pairing.'
+}
+const failures={
+ 'wrong-source':'A different address connected. Check the iPhone’s Wi-Fi address. Still waiting for the configured phone.',
+ 'listener-failed':'The nearby computer could not listen on Wi-Fi. Check its local network connection.',
+ 'route-failed':'The Wi-Fi or VPN route changed. Check both connections.',
+ 'bonjour-failed':'Allow Local Network access on the nearby computer and check Bonjour.',
+ 'relay-failed':'The nearby computer could not reach the coordinator. Check its VPN.',
+ 'before-pin-closed':'The connection ended before a PIN was generated. Reopen Developer Mode and check incoming connections on the nearby computer.',
+ 'before-pin-timeout':'The phone did not request a PIN in time. Reopen Developer Mode and check the nearby computer’s firewall.',
+ 'display-failed':'The worker could not protect the PIN for this tab.',
+ 'verify-failed':'Verification failed. Check whether each device kept the pairing.'
+}
+const phases={
+ starting:'Starting workers',discovering:'Preparing discovery',ready:'Ready on Wi-Fi',
+ contact:'Waiting for the iPhone to request a PIN',code:'Pairing code',verifying:'Verifying new pairing',
+ checking:'Checking connection',connected:'Connection verified',installing:'Downloading Android tools',
+ installed:'ADB installed',cancelled:'Attempt ended',expired:'Attempt expired',failed:'Could not complete'
+}
+const appleAction=a=>['pair','local-pair','test','test-wifi'].includes(a?.action)
+function resetFlow(){
+ page='home'
+ expectedRecord=null
+ clearCode()
+ $('port').value=''
+ $('terms').checked=false
+ $('firewall').open=false
+}
+function focusStep(){
+ $('summary').focus({preventScroll:true})
+ $('summary').scrollIntoView({block:'nearest'})
+}
+function navigate(next){
+ clearCode()
+ $('port').value=''
+ page=next
+ alert('')
+ controls()
+ focusStep()
+}
+function heading(title,body,step=0,total=4){
+ text('summary',title)
+ text('record',body)
+ show('progress',!!step)
+ if(step){
+   text('step','Step '+step+' of '+total)
+   $('meter').max=total
+   $('meter').value=step
+ }
+}
+function selectComputer(h){
+ resetFlow()
+ owner=h?.name||''
+ const last=h?.android
+ $('address').value=last?.address||''
+ $('connect').value=last?.connect||''
+ $('route').value=last?.overlay?'zt':'wifi'
+ for(const id of ['near','method']){
+   $(id).value=''
+   delete $(id).dataset.key
+ }
+ lanDirty=false
+ $('lan').value=state.device.lan
+}
+function nearby(h){
+ const local=h.near&&h.canLocal
+ const helpers=state.computers.filter(c=>c.enrolled&&c.online&&c.name!==h.name&&c.near)
+ const choices=helpers.filter(c=>c.canForward&&h.canForward).map(c=>[c.name,label(c.name)])
+ if(local)choices.unshift([':self','This computer · Wi-Fi'])
+ options('near',choices.length?choices:[['','No compatible computer available']])
+ const here=$('near').value===':self'
+ const helper=here?h:helpers.find(c=>c.name===$('near').value)
+ const changed=$('lan').value.trim()!==state.device.lan
+ const reason=changed?'Save the updated address to check available computers.':
+   helper?'':h.near&&!h.canLocal?'Update this worker for direct Wi-Fi pairing.':
+   helpers.length?'Update both workers for remote pairing.':
+   'Confirm the iPhone’s Wi-Fi address and start a worker on the same network.'
+ const name=label(h.name)
+ const how=reason||(here?name+' will pair directly on Wi-Fi. No helper is needed.':
+   label(helper.name)+' helps the iPhone find '+name+' and forwards the pairing connection during setup only.')
+ text('plan',changed?'Review the phone’s Wi-Fi address in the next step.':how)
+ text('nearHint',how)
+ text('via',helper?(here?'Direct Wi-Fi':label(helper.name)+' · helps once'):'Check Wi-Fi')
+ text('after',helper?(here?'Direct Wi-Fi':'Direct VPN'):'Depends on route')
+ const mac=helper?.platform==='macos'
+ show('firewall',!!helper)
+ if(helper){
+   text('firewallTitle','Check incoming connections on '+label(helper.name))
+   text('firewallHelp',mac?
+     'Check for a prompt on the Mac. In System Settings → Network → Firewall → Options, allow incoming connections for the current roamrunctl. An older copy may have its own entry.':
+     'Check that the firewall allows this worker to receive the phone’s connection on Wi-Fi. Leave the firewall enabled.')
+ }
+ show('save',changed)
+ $('save').disabled=busy||!$('lan').value.trim()
+ $('near').disabled=busy||changed||!choices.length
+ $('pair').disabled=busy||!!reason
+ text('pairHint',reason?'':'Keep this tab visible on a second screen. The nearby worker listens temporarily for this iPhone only.')
+ text('pair',expectedRecord==='saved'?'Start pairing again':here?'Start Wi-Fi pairing':'Start iPhone pairing')
+}
+function iphone(h){
+ const name=label(h.name),saved=h.saved==='saved'
+ show('apple',true)
+ show('targetRow',true)
+ text('phoneTarget',targetName()+' · '+state.device.lan)
+ text('identityHelp','Check this address on '+targetName()+(state.device.ip?' (VPN '+state.device.ip+')':'')+'. Update it only for this phone. Other iPhones may see the offer too.')
+ if(expectedRecord!==null&&expectedRecord!==h.saved){
+   resetFlow()
+   alert('The saved pairing changed. Check its current status before continuing.')
+ }
+ if(selected!=='ios'&&!h.multiPhone){
+   heading('Update the worker on '+name,'This worker supports the original iPhone only. Update it to check the selected profile.')
+   return
+ }
+ if(!saved&&h.saved!=='missing'){
+   heading(!h.saved||h.saved==='unknown'?'Checking pairing':'Check the pairing on '+name,records[h.saved]||records.unknown)
+   return
+ }
+ if(page==='address'){
+   heading('Update this iPhone’s Wi-Fi address','Check Settings → Wi-Fi → ⓘ on the target iPhone. This changes the address for every worker.')
+   show('checks',true)
+   show('pairOptions',false)
+   show('pair',false)
+   show('save',true)
+   $('save').disabled=busy||!$('lan').value.trim()||$('lan').value.trim()===state.device.lan
+   return
+ }
+ if(page==='confirm'){
+   heading('Pair again with '+name+'?','Use this if the iPhone forgot this computer or you need to renew trust.',1)
+   show('confirm',true)
+   return
+ }
+ if(page==='checks'){
+   if(saved&&!h.canReplace){
+     resetFlow()
+     alert('The worker changed. Update it before pairing again.')
+     return iphone(h)
+   }
+   heading('Check the Wi-Fi setup','On the iPhone, open Settings → Wi-Fi and check the address under the current network.',2)
+   show('checks',true)
+   show('pairOptions',true)
+   show('pair',true)
+   nearby(h)
+   return
+ }
+ if(saved){
+   heading('iPhone pairing saved','The pairing is stored on '+name+'. You can test it directly without a helper.')
+   show('saved',true)
+   const methods=[['test','VPN']]
+   if(h.near&&h.canLocal)methods.unshift(['test-wifi','Wi-Fi'])
+   options('method',methods)
+   text('testHint',$('method').value==='test-wifi'?
+     'Unlock the iPhone. The test uses '+state.device.lan+' on Wi-Fi.':
+     'Unlock the iPhone and connect it to the VPN.')
+   $('again').disabled=busy||!h.canReplace
+   if(!h.canReplace)text('testHint','Update the selected worker to pair again. You can still test the saved connection.')
+   return
+ }
+ heading('Choose a computer','Choose where to save the iPhone pairing. This computer connects directly after setup.',1)
+ show('viaRow',true);show('afterRow',true);show('chooseRoute',true)
+ nearby(h)
+}
+function android(h){
+ const name=label(h.name)
+ show('droid',true)
+ if(!h.adb){
+   heading('Prepare Android on '+name,h.canInstall?'Install Android Debug Bridge (ADB) before requesting a code.':'Install Android Platform-Tools locally or update the worker. Then restart it.',1,3)
+   show('tools',h.canInstall)
+   $('install').disabled=busy||!$('terms').checked
+   return
+ }
+ if(page==='androidCode'){
+   heading('Open the pairing sheet','On Android, choose Pair device with pairing code. Enter the port and code shown together.',3,3)
+   show('androidCode',true)
+   return
+ }
+ const known=!!h.android
+ heading(known?'Reconnect Android':'Find the connection port',
+   'On Android, open Developer options → Wireless debugging. Use the address and port on the main screen.',known?0:2,3)
+ show('androidAddress',true)
+ const vpn=$('route').value==='zt'
+ text('addrLabel',vpn?'Android VPN address':'Android Wi-Fi address')
+ text('routeHint',vpn?'Use the phone’s VPN address. Some devices only accept Wi-Fi.':'Keep both devices on the same Wi-Fi network.')
+ text('reconnect',known?'Reconnect':'Already paired? Reconnect')
+ text('nextAndroid',known?'Pair again…':'Continue to pairing')
+ $('reconnect').className=known?'':'quiet'
+ $('nextAndroid').className=known?'quiet':''
+ const first=known?$('reconnect'):$('nextAndroid')
+ if(first.previousElementSibling)first.parentElement.prepend(first)
+}
+function attempt(a,review){
+ const test=a?.action==='test'||a?.action==='test-wifi'
+ const path=a?.action==='test-wifi'||a?.action==='local-pair'?'Wi-Fi':'VPN'
+ const name=a?label(a.host):'the computer'
+ const nearby=a?label(a.near||a.host):''
+ const code=!!a?.code&&display?.id===a.id&&!!display?.key
+ const fault=failures[a?.reason]
+ let title=phases[a?.phase]||'Current operation'
+ let hint=fault||''
+ if(review){
+   title='Check both devices'
+   hint=(fault?fault+' ':'')+(a?.paired?'Android accepted the code. Check the connection port and reconnect after review.':
+     'The result is uncertain. Check the phone and '+name+' for a saved pairing before trying again.')
+ }else if(a.active){
+   const pairing=['pair','local-pair'].includes(a.action)
+   if(pairing){
+     const n=a.phase==='verifying'?4:['ready','contact','code'].includes(a.phase)?3:2
+     heading(n===4?'Checking the new pairing':n===3?'Finish on the iPhone':'Setting up Wi-Fi',
+       a.near?name+' keeps the pairing. '+nearby+' is helping over Wi-Fi.':name+' is pairing directly on Wi-Fi.',n)
+   }else heading(test?'Testing '+path:a.action==='install-adb'?'Setting up ADB':'Connecting Android',name+' is handling this request.')
+   if(a.phase==='code')hint=code?'Show the code once and enter it on the iPhone. Keep this tab visible.':
+     a.code?'Only the original tab can show the code. Reloading loses the key.':
+     !$('digits').hidden?'Enter the code on the iPhone now.':'The code has been shown or expired. Wait for verification.'
+   else if(!fault){
+     if(a.phase==='ready')hint='On '+targetName()+' ('+state.device.lan+'), open Settings → Privacy & Security → Developer Mode and select “'+a.host+'”. If no code appears, check incoming connections on '+nearby+'.'
+     else if(a.phase==='contact')hint='Keep Developer Mode open. Enter your unlock passcode only on the iPhone. Wait here for the pairing code.'
+     else if(a.phase==='verifying')hint='Wait for the connection test before leaving this page.'
+     else hint='Keep the worker running and this tab visible.'
+   }
+ }else if(a.phase==='connected')hint=name+' verified a direct connection'+(appleAction(a)?' over '+path:'')+'.'
+ else if(a.phase==='failed'&&test){
+   title=path+' connection test failed'
+   hint='Unlock the iPhone and check '+(path==='VPN'?'the VPN on both devices.':'the phone’s Wi-Fi address.')+' Try the test again before changing your pairing.'
+ }else if(a.phase==='failed'&&!fault)hint=a.action==='install-adb'?'Check disk space and access to Google’s download server.':
+   appleAction(a)?'Check Wi-Fi and incoming connections on '+nearby+'.':'Check the current Wireless debugging address and ports.'
+ else if(a.phase==='expired')hint=appleAction(a)?'Check the workers and incoming connections before trying again.':'Check the selected worker and its network connection.'
+ else if(a.phase==='installed')hint='You can now connect Android.'
+ else if(a.phase==='cancelled')hint='No more requests will be sent for this attempt.'
+ show('attempt',true)
+ $('attempt').className=a?.phase==='connected'?'verified':''
+ text('phase',title)
+ text('hint',hint)
+ text('timer',a?.active?Math.max(0,Math.ceil((a.ends-Date.now())/1000))+'s remaining':'')
+ show('open',code&&a?.active&&!review)
+ show('cancel',!!a?.active)
+ show('review',review)
+}
+function controls(){
+ visibility=new Map()
+ try{draw()}finally{
+   for(const [id,visible] of visibility)$(id).hidden=!visible
+   visibility=null
+ }
+}
+function draw(){
+ const a=state?.attempt
+ const locked=!!(a?.active||state?.review)
+ const stop=busy||!state||locked
+ const h=worker()
+ const apple=mode==='ios'
+ const name=h?label(h.name):''
+ const canAdd=state?.computers.some(c=>!c.enrolled)
+ const relevant=a&&h?.name===a.host&&apple===appleAction(a)
+ for(const button of $('deviceList').querySelectorAll('button')){
+   button.disabled=stop
+   button.setAttribute('aria-pressed',String((button.dataset.id||button.id)===(state?.profiles?selected:mode)))
+ }
+ show('addDevice',!!state?.profiles)
+ show('renameDevice',!!state?.profiles)
+ $('addDevice').disabled=$('renameDevice').disabled=stop
+ $('deviceSave').disabled=stop
+ if($('glyph').dataset.mode!==mode){
+   $('glyph').replaceChildren($(mode).querySelector('svg').cloneNode(true))
+   $('glyph').dataset.mode=mode
+ }
+ text('context',(profile()?.label||(apple?'iPhone':'Android'))+(name?' · '+name:''))
+ for(const id of ['first','ownerPanel','lastRow','targetRow','viaRow','afterRow','attempt','saved','confirm','chooseRoute','checks','apple','droid','tools','androidAddress','androidCode'])show(id,false)
+ for(const input of document.querySelectorAll('.detail button,.detail select,.detail input,#peers button'))input.disabled=stop
+ $('enroll').disabled=stop||!canAdd
+ if(!state){
+   resetFlow()
+   heading('Waiting for the dashboard','Checking the connection…')
+   return
+ }
+ if(owner!==(h?.name||''))selectComputer(h)
+ if(page!=='home'&&(!h?.online||(!apple&&!h.adb)))resetFlow()
+ if(locked){
+   if(state.review)heading('Review the last attempt','Pairing is paused until you confirm what happened.')
+   attempt(a,state.review)
+   for(const id of ['open','cancel','review'])$(id).disabled=busy
+   return
+ }
+ if(!h){
+   heading('Add your first computer','Start the worker on the computer that will keep your pairing. Use its PIN or QR to approve it here.')
+   show('first',!!canAdd)
+   return
+ }
+ show('ownerPanel',true)
+ text('hostLabel',apple&&h.saved==='missing'?'Save pairing on':'Computer')
+ if(!h.online){
+   $('terms').checked=false
+   heading(name+' is offline','Open Dashboard Worker on '+name+' or run roamrunctl worker run. Check the VPN. This page updates automatically.')
+   return
+ }
+ if(h.lastResult&&!relevant&&page==='home'){
+   show('lastRow',true)
+   text('lastResult',(phases[h.lastResult.phase]||'Check both devices')+' · '+new Date(h.lastResult.at).toLocaleString())
+ }
+ if(apple)iphone(h)
+ else android(h)
+ if(relevant&&page==='home')attempt(a,false)
+}
+
+function render(j){
+ if(j.profiles){
+   const next=j.profiles.find(p=>p.id===j.selected)
+   if(!next)throw Error(lost)
+   if(selected!==next.id){
+     resetFlow();owner='';lanDirty=false;display=null
+     delete $('host').dataset.key
+     $('host').value=''
+     alert('')
+   }
+   selected=next.id
+   mode=next.kind
+   renderProfiles(j.profiles)
+ }
+ state=j
+ text('health','Server online');$('health').className='pill on'
+ const rows=j.computers
+ text('count',rows.filter(r=>r.online).length+' online')
+ const list=$('peers')
+ const key=mode+JSON.stringify(rows.map(({last,wrap,...rest})=>rest))
+ if(key!==list.dataset.key){
+   const expanded=new Set([...list.querySelectorAll('details[open]')].map(el=>el.dataset.name))
+   list.dataset.key=key
+   list.replaceChildren(...rows.map(r=>{
+     const row=make('div','','row'),top=make('div','','bar')
+     top.append(make('strong',label(r.name)),make('span',r.online?'Online':r.enrolled?'Offline':r.awaitingCode?'Pending':'Not enrolled',r.online?'pill on':'pill'))
+     row.append(top)
+     if(r.enrolled){
+       const status=mode==='ios'?({saved:'Pairing saved',missing:'No pairing',locked:'Locked',conflict:'Check record',blocked:'Check access'}[r.saved]||'Checking profile'):(r.android?'Connection saved':'No saved connection')
+       if(r.online||r.android&&mode==='android')row.append(make('small',status,'deviceState'))
+       const info=make('details','')
+       info.dataset.name=r.name
+       info.open=expanded.has(r.name)
+       info.append(make('summary','Manage computer'),make('small',[r.platform,r.arch,r.revision?.slice(0,7),mode==='ios'&&r.near?'iPhone Wi-Fi route':'',r.adb?'ADB available':''].filter(Boolean).join(' · ')))
+       const revoke=make('button','Revoke access','small secondary')
+       revoke.onclick=()=>{
+         if(confirm('Revoke access for '+label(r.name)+'? Saved phone pairings stay on that computer.'))act('revoke',{name:r.name})
+       }
+       info.append(revoke);row.append(info)
+     }else{
+       const add=make('button',r.awaitingCode?'Enter PIN':'Get installer','small secondary')
+       add.onclick=()=>enroll(r.awaitingCode?undefined:r.name)
+       row.append(add)
+     }
+     return row
+   }))
+ }
+ const known=c=>mode==='ios'?c.saved==='saved':!!c.android
+ const hosts=rows.filter(c=>c.enrolled).sort((a,b)=>Number(b.online)-Number(a.online)||Number(known(b))-Number(known(a)))
+ options('host',hosts.map(c=>[c.name,label(c.name)+(c.online?'':' · offline')]))
+ if(!lanDirty&&document.activeElement!==$('lan'))$('lan').value=j.device.lan
+ const a=j.attempt
+ if(a?.active||j.review){
+   if($('deviceDialog').open)$('deviceDialog').close()
+   if($('modal').open)$('modal').close()
+   if(a){
+     if(!j.profiles)mode=appleAction(a)?'ios':'android'
+     if(hosts.some(h=>h.name===a.host))$('host').value=a.host
+   }
+   if(page!=='home')resetFlow()
+ }
+ if(display&&(!a?.active||a.id!==display.id||a.phase==='verifying')){
+   clearCode();display=null
+ }
+ controls()
+}
+
+function validPort(value){
+ return /^\d{5}$/.test(value)&&Number(value)>=30000&&Number(value)<=65535&&!['38443','41830'].includes(value)
+}
+function checkAddress(){
+ const address=$('address').value.trim().split('.')
+ if(address.length!==4||!address.every(v=>/^(0|[1-9]\d{0,2})$/.test(v)&&Number(v)<=255)){
+   alert('Enter the phone’s IPv4 address without a port.');$('address').focus();return false
+ }
+ if(!validPort($('connect').value)){
+   alert('Enter the current connection port from the main Wireless debugging screen.');$('connect').focus();return false
+ }
+ return true
+}
+$('host').onchange=()=>{alert('');controls()}
+$('method').onchange=controls
+$('first').onclick=()=>enroll()
+$('route').onchange=()=>{$('address').value='';clearCode();controls()}
+$('lan').oninput=()=>{lanDirty=true;controls()}
 $('save').onclick=()=>act('lan',{lan:$('lan').value.trim()})
-for(const id of ['ios','android'])$(id).onclick=()=>{
- mode=id;clearCode();controls()
- for(const k of ['ios','android'])$(k).setAttribute('aria-pressed',String(mode===k))
- show('apple',mode==='ios');show('droid',mode==='android')
+function renderProfiles(profiles){
+ const key=JSON.stringify(profiles)
+ const list=$('deviceList')
+ if(list.dataset.key===key)return
+ const templates={ios:$('ios'),android:$('android')}
+ const buttons=profiles.map(d=>{
+   const node=templates[d.kind].cloneNode(true)
+   node.id=d.id===d.kind?d.kind:'device-'+d.id
+   node.dataset.id=d.id
+   const platform=d.kind==='ios'?'iPhone':'Android'
+   const name=node.querySelector('span')
+   name.textContent=d.label
+   if(!d.label.toLowerCase().includes(platform.toLowerCase()))name.append(make('small',platform,'platform'))
+   node.title=platform+' · '+d.label
+   return node
+ })
+ list.replaceChildren(...buttons)
+ list.dataset.key=key
+}
+$('deviceList').onclick=async e=>{
+ const button=e.target.closest('button')
+ if(!button||button.disabled||!state||busy)return
+ const id=button.dataset.id||button.id
+ if(!state.profiles){mode=id;resetFlow();alert('');controls();return}
+ if(id===selected)return
+ busy=true;stamp++;alert('');controls()
+ try{
+   render(await request({action:'status',deviceId:id}))
+   focusStep()
+ }catch(err){
+   if(err.message===lost){state=null;privacy();display=null;text('health','Offline')}
+   alert(err.message||lost)
+ }finally{busy=false;controls()}
+}
+function deviceFields(){
+ const ios=$('kind').value==='ios'
+ show('newAddresses',ios&&!editing)
+ $('newIp').required=$('newLan').required=ios&&!editing
+ text('deviceHelp',editing?'Renaming keeps this device’s saved pairings and addresses.':ios?
+   'Check both addresses on this iPhone. Each profile needs its own VPN address and Wi-Fi address. Adding a device does not start pairing.':
+   'You’ll enter the address and ports when connecting. Each computer remembers its own connection for this phone.')
+}
+function deviceDialog(rename){
+ clearCode()
+ editing=rename?selected:null
+ $('deviceForm').reset()
+ $('kind').value=mode
+ $('nickname').value=rename?profile().label:''
+ show('kindField',!rename)
+ show('deviceError',false)
+ text('deviceTitle',rename?'Rename device':'Add device')
+ text('deviceSave',rename?'Save name':'Add device')
+ deviceFields()
+ $('deviceDialog').showModal()
+ $('nickname').focus()
+}
+$('addDevice').onclick=()=>deviceDialog(false)
+$('renameDevice').onclick=()=>deviceDialog(true)
+$('kind').onchange=deviceFields
+$('deviceClose').onclick=()=>$('deviceDialog').close()
+$('deviceDialog').onclose=()=>{$('deviceForm').reset();editing=null}
+$('deviceForm').onsubmit=e=>{
+ e.preventDefault()
+ if(!state||busy||state.review||state.attempt?.active)return
+ const label=$('nickname').value.trim(),kind=$('kind').value
+ if(editing){
+   if(editing===selected)act('rename-device',{label})
+ }else{
+   const addresses=kind==='ios'?{ip:$('newIp').value.trim(),lan:$('newLan').value.trim()}:{}
+   act('add-device',{kind,label,...addresses})
+ }
 }
 $('near').onchange=controls
 $('terms').onchange=controls
 $('install').onclick=()=>act('install-adb',{accepted:$('terms').checked})
-$('wifiTest').onclick=()=>act('test-wifi')
-$('pair').onclick=()=>{
- const action=worker()?.saved==='saved'?'replace':'pair'
- act($('near').value===':self'?'local-'+action:action==='replace'?'forward-replace':'forward')
+$('test').onclick=()=>act($('method').value==='test-wifi'?'test-wifi':'test')
+$('again').onclick=()=>{expectedRecord='saved';navigate('confirm')}
+$('editLan').onclick=()=>{expectedRecord='saved';navigate('address')}
+$('keep').onclick=$('goBack').onclick=()=>{
+ expectedRecord=null;lanDirty=false;$('lan').value=state.device.lan
+ navigate('home')
 }
-for(const id of ['test','reconnect','pairAndroid'])$(id).onclick=()=>act(id==='pairAndroid'?'android':id)
+$('check').onclick=()=>{expectedRecord='missing';navigate('checks')}
+$('continue').onclick=()=>navigate('checks')
+$('pair').onclick=()=>{
+ if(page!=='checks'||!expectedRecord||worker()?.saved!==expectedRecord)return
+ const replace=expectedRecord==='saved'
+ act($('near').value===':self'?(replace?'local-replace':'local-pair'):(replace?'forward-replace':'forward'))
+}
+$('reconnect').onclick=()=>{if(checkAddress())act('reconnect')}
+$('nextAndroid').onclick=()=>{if(checkAddress())navigate('androidCode')}
+$('addressBack').onclick=()=>navigate('home')
+$('pairAndroid').onclick=()=>{
+ if(!validPort($('port').value)||$('port').value===$('connect').value){
+   alert('Use the separate pairing port shown with the six-digit code.');$('port').focus();return
+ }
+ act('android')
+}
 $('review').onclick=()=>act('review',{confirm:true})
 $('cancel').onclick=()=>act('cancel',{id:state.attempt.id})
 $('open').onclick=()=>act('open',{id:state.attempt.id,secret:display.secret})

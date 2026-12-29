@@ -26,7 +26,7 @@ pub struct Relay {
     pub ip: Ipv4Addr,
     pub interface: String,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Phone {
     pub name: String,
@@ -42,6 +42,8 @@ pub struct Policy {
     pub additional: Vec<Peer>,
     #[serde(default)]
     pub android_vpn: Vec<Ipv4Addr>,
+    #[serde(default)]
+    pub iphone_vpn: Vec<Ipv4Addr>,
     pub relay: Relay,
     pub device: Phone,
 }
@@ -92,6 +94,12 @@ impl Policy {
         }
         require(
             self.additional.len() <= 30
+                && self.iphone_vpn.iter().all(|ip| {
+                    vpn_ip(*ip)
+                        && !self.reserved(*ip)
+                        && !self.android_vpn.contains(ip)
+                        && *ip != self.device.lan
+                })
                 && local(self.device.lan)
                 && !self.reserved(self.device.lan)
                 && !self.on_vpn(self.device.lan)
@@ -102,7 +110,7 @@ impl Policy {
         )
     }
 }
-// Keep the previous registry shape so upgrades and rollback need no data migration.
+// Preserve legacy defaults. Additional profiles are written only after explicit configuration.
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Registry {
@@ -112,6 +120,12 @@ pub struct Registry {
     pub spent: Vec<String>,
     pub android: BTreeMap<String, Value>,
     pub pending: Option<Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub iphones: BTreeMap<String, Phone>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub androids: BTreeMap<String, BTreeMap<String, Value>>,
 }
 pub struct Store {
     dir: PathBuf,
@@ -137,10 +151,14 @@ impl Store {
                 spent: vec![],
                 android: BTreeMap::new(),
                 pending: None,
+                labels: BTreeMap::new(),
+                iphones: BTreeMap::new(),
+                androids: BTreeMap::new(),
             }
         };
         let signer = SigningKey::from_pkcs8_pem(&db.key).map_err(|_| "key")?;
         require(local(db.lan) && !policy.on_vpn(db.lan) && !policy.reserved(db.lan))?;
+        db.validate_profiles(policy)?;
         for (name, key) in &db.accounts {
             require(policy.computers().any(|p| p.name == *name) && verify_key(key).is_ok())?;
         }

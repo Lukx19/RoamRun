@@ -1,4 +1,5 @@
 use crate::*;
+use profiles::{ANDROID, IOS};
 use registry::{Policy, Store, local, vpn_ip};
 use std::collections::HashMap;
 use subtle::ConstantTimeEq;
@@ -9,12 +10,15 @@ pub struct Lab {
     pub policy: Policy,
     pub store: Store,
     pub current: Option<Attempt>,
+    pub results: HashMap<(String, String), Value>,
     pub live: HashMap<String, Value>,
     pub invites: HashMap<String, Value>,
     pub nonces: HashMap<String, u64>,
 }
 pub struct Attempt {
     pub id: String,
+    pub device_id: String,
+    pub phone_ip: Option<Ipv4Addr>,
     pub action: String,
     pub host: String,
     pub near: Option<String>,
@@ -56,12 +60,6 @@ fn valid_box(b: &Value) -> bool {
 fn port(v: &Value) -> bool {
     matches!(v.as_u64(), Some(30000..=65535)) && !matches!(v.as_u64(), Some(38443 | 41830))
 }
-fn addr(v: &Value) -> Res<Ipv4Addr> {
-    v.as_str()
-        .and_then(|s| s.parse().ok())
-        .filter(|ip| local(*ip))
-        .ok_or("check-address")
-}
 impl Lab {
     pub fn new(policy: Policy, dir: &Path) -> Res<Self> {
         let store = Store::load(dir, &policy)?;
@@ -70,6 +68,7 @@ impl Lab {
             policy,
             store,
             current: None,
+            results: HashMap::new(),
             live: HashMap::new(),
             invites: HashMap::new(),
             nonces: HashMap::new(),
@@ -100,11 +99,17 @@ impl Lab {
         a.claim.clear();
         a.end = t;
         a.phase = phase;
+        if a.action != "install-adb" {
+            self.results.insert(
+                (a.device_id.clone(), a.host.clone()),
+                json!({"phase":phase,"at":t}),
+            );
+        }
         self.store.change(|db| {
             if phase == "connected"
                 && let Some(data) = a.android.take()
             {
-                db.android.insert(a.host.clone(), data);
+                db.endpoints_mut(&a.device_id).insert(a.host.clone(), data);
             }
             if phase != "review" {
                 db.pending = None
@@ -132,21 +137,36 @@ impl Lab {
             self.finish(if a.contact { "review" } else { "expired" }, t);
         }
     }
-    fn status(&self, t: u64) -> Value {
+    fn status(&self, t: u64, selected: &str) -> Value {
+        let db = &self.store.db;
+        let review = db.pending.is_some() && self.active().is_none();
+        let selected = self
+            .active()
+            .map(|a| a.device_id.as_str())
+            .or_else(|| db.pending.as_ref().map(profiles::pending_profile))
+            .unwrap_or(selected);
+        let apple = db.is_ios(selected);
+        let target = if apple { selected } else { IOS };
+        let android = if apple { ANDROID } else { selected };
+        let device = self.device(target).expect("validated iPhone");
+
         let computers:Vec<_>=self.policy.computers().map(|p|{
             let n=&p.name;
             let r=self.live.get(n).unwrap_or(&Value::Null);
             let offer=self.invites.get(n).unwrap_or(&Value::Null);
             let online=self.online(n,t);
+            let report=self.report(target,r);
             json!({"name":n,"enrolled":self.store.db.accounts.contains_key(n),"online":online,
                 "awaitingCode":self.codes.waiting(n),"pending":offer["request"]["fingerprint"],"platform":r["platform"].as_str().or(offer["request"]["platform"].as_str()),
                 "canLocal":r["canLocal"]==true,"canForward":r["canForward"]==true,"canReplace":r["canReplace"]==true,"canInstall":r["canInstall"]==true,
-                "arch":r["arch"],"revision":r["revision"],"adb":r["adb"]==true,"saved":r["saved"],
-                "near":online&&r["near"]==true,"wrap":online.then_some(&r["wrap"]),"last":r["last"],"android":self.store.db.android.get(n)})
+                "arch":r["arch"],"revision":r["revision"],"adb":r["adb"]==true,"saved":report["saved"],
+                "lastResult":self.results.get(&(selected.to_string(),n.clone())),
+                "multiPhone":r["phones"].is_object(),
+                "near":online&&report["near"]==true,"wrap":online.then_some(&r["wrap"]),"last":r["last"],"android":db.endpoints(android).get(n)})
         }).collect();
-        let attempt=self.current.as_ref().map(|a|json!({"id":a.id,"action":a.action,"host":a.host,"near":a.near,
+        let attempt=self.current.as_ref().filter(|a|a.device_id==selected).map(|a|json!({"deviceId":a.device_id,"id":a.id,"action":a.action,"host":a.host,"near":a.near,
             "phase":a.phase,"forward":a.forward,"reason":a.reason,"active":a.running(),"ends":a.end,"code":a.offer.is_some(),"paired":a.paired}));
-        json!({"computers":computers,"device":self.phone(),"attempt":attempt,"review":self.store.db.pending.is_some()&&self.active().is_none()})
+        json!({"computers":computers,"device":device,"profiles":db.catalog(),"selected":selected,"attempt":attempt,"review":review})
     }
     fn enroll(&mut self, action: &str, d: &Value, t: u64) -> Res<Option<Value>> {
         let name = field(d, "name")?;
@@ -159,8 +179,12 @@ impl Lab {
             self.store.change(|db| {
                 db.accounts.remove(name);
                 db.android.remove(name);
+                for map in db.androids.values_mut() {
+                    map.remove(name);
+                }
             });
             self.live.remove(name);
+            self.results.retain(|(_, host), _| host != name);
         } else {
             require(!self.store.db.accounts.contains_key(name))?;
             if action == "profile" {
@@ -195,7 +219,53 @@ impl Lab {
     pub fn owner(&mut self, d: Value, t: u64) -> Res<Value> {
         self.sweep(t);
         let action = field(&d, "action")?;
+        let android = matches!(action, "install-adb" | "android" | "reconnect");
+        let has_id = d.get("deviceId").is_some();
+        let selected = if has_id {
+            field(&d, "deviceId")?
+        } else if android
+            || (action == "status"
+                && self
+                    .current
+                    .as_ref()
+                    .is_some_and(|a| a.device_id == ANDROID))
+        {
+            ANDROID
+        } else {
+            IOS
+        };
+        let db = &self.store.db;
+        if !db.is_ios(selected) && !db.is_android(selected) {
+            return Err("unknown-device");
+        }
+        if has_id
+            && !matches!(
+                action,
+                "status"
+                    | "lan"
+                    | "rename-device"
+                    | "open"
+                    | "cancel"
+                    | "review"
+                    | "test"
+                    | "test-wifi"
+                    | "local-pair"
+                    | "local-replace"
+                    | "forward"
+                    | "forward-replace"
+                    | "pair"
+                    | "replace"
+                    | "install-adb"
+                    | "android"
+                    | "reconnect"
+            )
+        {
+            return Err(DENY);
+        }
         let keys: &[&str] = match action {
+            "add-device" if d["kind"] == IOS => &["kind", "label", "ip", "lan"],
+            "add-device" => &["kind", "label"],
+            "rename-device" if has_id => &["label"],
             "status" | "discovery" => &[],
             "open" => &["id", "secret"],
             "cancel" => &["id"],
@@ -217,8 +287,17 @@ impl Lab {
             _ => return Err(DENY),
         };
         require(d.as_object().is_some_and(|o| {
-            o.len() == keys.len() + 1 && keys.iter().all(|k| o.contains_key(*k))
+            o.len() == keys.len() + 1 + usize::from(has_id)
+                && keys.iter().all(|k| o.contains_key(*k))
         }))?;
+        // Older clients can operate on the two original profiles only.
+        let matches_profile = |id: &str| {
+            if has_id {
+                id == selected
+            } else {
+                matches!(id, IOS | ANDROID)
+            }
+        };
         match action {
             "discovery" => {
                 return Ok(
@@ -230,7 +309,7 @@ impl Lab {
                 let a = self
                     .current
                     .as_mut()
-                    .filter(|a| a.running() && d["id"] == a.id)
+                    .filter(|a| a.running() && d["id"] == a.id && matches_profile(&a.device_id))
                     .ok_or(DENY)?;
                 if action == "open" {
                     let digest = format!("{:x}", Sha256::digest(field(&d, "secret")?.as_bytes()));
@@ -248,20 +327,23 @@ impl Lab {
             }
             _ if self.active().is_some() => return Err("busy"),
             "review" => {
-                require(self.store.db.pending.is_some() && d["confirm"] == true)?;
+                let pending = self.store.db.pending.as_ref().ok_or(DENY)?;
+                require(
+                    d["confirm"] == true && matches_profile(profiles::pending_profile(pending)),
+                )?;
                 self.store.change(|db| db.pending = None);
                 self.current = None;
             }
-            "lan" => {
-                let ip = addr(&d["lan"])?;
-                if self.policy.on_vpn(ip) || self.policy.reserved(ip) {
-                    return Err("check-address");
-                }
-                self.store.change(|db| db.lan = ip);
-                for r in self.live.values_mut() {
-                    r["near"] = json!(false)
-                }
+            _ if self.store.db.pending.is_some() => return Err("busy"),
+            "add-device" => {
+                let id = self.add_device(&d)?;
+                return Ok(self.status(t, &id));
             }
+            "rename-device" => self.rename_device(selected, field(&d, "label")?)?,
+            "lan" => self.update_lan(
+                selected,
+                field(&d, "lan")?.parse().map_err(|_| "check-address")?,
+            )?,
             "lookup" => return self.review_code(&d, t),
             "confirm" => self.confirm_code(&d)?,
             "profile" | "invite" | "approve" | "revoke" => {
@@ -269,11 +351,14 @@ impl Lab {
                     return Ok(reply);
                 }
             }
-            _ => self.start(action, &d, t)?,
+            _ => {
+                require(android == self.store.db.is_android(selected))?;
+                self.start(action, &d, t, selected)?
+            }
         }
-        Ok(self.status(t))
+        Ok(self.status(t, selected))
     }
-    fn start(&mut self, action: &str, d: &Value, t: u64) -> Res<()> {
+    fn start(&mut self, action: &str, d: &Value, t: u64, selected: &str) -> Res<()> {
         if self.store.db.pending.is_some() {
             return Err("busy");
         }
@@ -286,12 +371,25 @@ impl Lab {
             return Err("offline");
         }
         let h = &self.live[host];
+        let apple = self.store.db.is_ios(selected);
+        let device = if apple {
+            Some(self.device(selected)?)
+        } else {
+            None
+        };
+        let report = self.report(selected, h);
+        if apple && selected != IOS && report.is_null() {
+            return Err("worker-profile");
+        }
+
         let until = t + 30000;
         let replacing = matches!(action, "replace" | "local-replace" | "forward-replace");
         let forward = matches!(action, "forward" | "forward-replace");
         let local_pair = matches!(action, "local-pair" | "local-replace");
         let mut a = Attempt {
             id: id.clone(),
+            device_id: selected.into(),
+            phone_ip: device.as_ref().map(|p| p.ip),
             action: if local_pair {
                 "local-pair"
             } else if replacing || forward {
@@ -318,16 +416,15 @@ impl Lab {
             slots: HashMap::new(),
             stop: watch::channel(false).0,
         };
-        let mut job =
-            json!({"id":id,"action":action,"until":until,"role":"host","device":self.phone()});
+        let mut job = json!({"id":id,"action":action,"until":until,"role":"host","deviceId":selected,"device":device});
         let row = |p: &registry::Peer| json!({"name":p.name,"ip":p.ip,"interface":self.live[&p.name]["interface"],"public":self.store.db.accounts[&p.name]});
         if matches!(
             action,
             "pair" | "replace" | "forward" | "forward-replace" | "local-pair" | "local-replace"
         ) {
             if replacing {
-                require(h["canReplace"] == true && h["saved"] == "saved")?;
-            } else if h["saved"] != "missing" {
+                require(h["canReplace"] == true && report["saved"] == "saved")?;
+            } else if report["saved"] != "missing" {
                 return Err("already-saved");
             }
             require(wrap(&d["wrap"]) && hex(field(d, "claim")?, 64))?;
@@ -346,18 +443,18 @@ impl Lab {
                 job = json!({"action":action,"id":id,"until":until,"role":"host","accepted":true});
             }
             "local-pair" | "local-replace" | "test-wifi" => {
-                require(h["canLocal"] == true && h["near"] == true)?;
+                require(h["canLocal"] == true && report["near"] == true)?;
                 if local_pair {
                     require(d["near"] == host)?;
                 } else {
-                    require(h["saved"] == "saved")?;
+                    require(report["saved"] == "saved")?;
                 }
                 let owner = self
                     .policy
                     .computers()
                     .find(|p| p.name == host)
                     .ok_or(DENY)?;
-                job["profile"] = json!({"host":row(owner),"device":self.phone()});
+                job["profile"] = json!({"host":row(owner),"device":device});
             }
             "pair" | "replace" | "forward" | "forward-replace" => {
                 require(!forward || h["canForward"] == true)?;
@@ -368,7 +465,7 @@ impl Lab {
                         p.name != host
                             && (d["near"] == "auto" || d["near"] == p.name)
                             && self.online(&p.name, t)
-                            && self.live[&p.name]["near"] == true
+                            && self.report(selected, &self.live[&p.name])["near"] == true
                             && (!forward || self.live[&p.name]["canForward"] == true)
                             && self.store.db.accounts.contains_key(&p.name)
                     })
@@ -379,14 +476,14 @@ impl Lab {
                     .find(|p| p.name == host)
                     .ok_or(DENY)?;
                 a.near = Some(near.name.clone());
-                job["profile"] = json!({"host":row(owner),"introducer":row(near),"device":self.phone(),"relay":self.policy.relay});
+                job["profile"] = json!({"host":row(owner),"introducer":row(near),"device":device,"relay":self.policy.relay});
                 let mut second = job.clone();
                 second["role"] = json!("near");
                 second["action"] = json!(if forward { "forward" } else { "pair" });
                 a.jobs.insert(near.name.clone(), second);
             }
             "test" => {
-                if h["saved"] != "saved" {
+                if report["saved"] != "saved" {
                     return Err("no-record");
                 }
             }
@@ -398,7 +495,12 @@ impl Lab {
                 if !vpn_ip(ip) {
                     return Err("check-address");
                 }
-                if self.policy.reserved(ip) || !port(&d["connect"]) {
+                if self.policy.reserved(ip)
+                    || self.policy.iphone_vpn.contains(&ip)
+                    || self.store.db.apple_addresses(&self.policy, ip)
+                    || self.store.db.used_by_android(selected, ip)
+                    || !port(&d["connect"])
+                {
                     return Err("check-address");
                 }
                 if d["overlay"].as_bool() != Some(self.policy.on_vpn(ip))
@@ -431,7 +533,7 @@ impl Lab {
                 db.spent.drain(..db.spent.len() - 4095);
             }
             db.spent.push(id);
-            db.pending = Some(json!({"host":host,"action":action}));
+            db.pending = Some(json!({"host":host,"action":action,"deviceId":selected}));
         });
         self.current = Some(a);
         Ok(())

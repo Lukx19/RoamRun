@@ -1,5 +1,7 @@
 //! Fixed-function dashboard worker. Never interpret a shell
 //! command, arbitrary URL or executable from the coordinator.
+#[cfg(any(target_os = "macos", test))]
+mod firewall;
 mod platform_tools;
 use crate::{device, wire, zerotier, Side};
 use base64::{
@@ -12,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpStream},
@@ -92,6 +95,8 @@ struct Reply {
     at: u64,
     state: String,
     device: Phone,
+    #[serde(default)]
+    phones: BTreeMap<String, Phone>,
     active: String,
     launch: Option<Value>,
     pin: Option<String>,
@@ -191,7 +196,7 @@ fn verify(packet: Packet, key: &str, nonce: &str) -> Result<Reply> {
 struct Agent {
     cfg: Config,
     signing: SigningKey,
-    phone: Option<Phone>,
+    phones: BTreeMap<String, Phone>,
     wrapping: agreement::EphemeralPrivateKey,
 }
 fn ephemeral() -> Result<agreement::EphemeralPrivateKey> {
@@ -256,6 +261,35 @@ fn unseal(k: agreement::EphemeralPrivateKey, id: &str, b: &Value) -> Result<[u8;
     result
 }
 
+fn checked_profiles(
+    primary: &Phone,
+    extra: &BTreeMap<String, Phone>,
+) -> Result<BTreeMap<String, Phone>> {
+    if extra.len() > 7 || !alias_ok(&primary.name) {
+        return Err(INVALID);
+    }
+    let mut seen = std::collections::HashSet::from([primary.ip, primary.lan]);
+    for (id, phone) in extra {
+        let suffix = id.strip_prefix("ios-").ok_or(INVALID)?;
+        if suffix.len() != 16
+            || !suffix
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || phone.name != *id
+            || id.eq_ignore_ascii_case(&primary.name)
+            || !zerotier::vpn_ip(phone.ip)
+            || !phone.lan.is_private()
+            || !seen.insert(phone.ip)
+            || !seen.insert(phone.lan)
+        {
+            return Err(INVALID);
+        }
+    }
+    let mut out = extra.clone();
+    out.insert("ios".into(), primary.clone());
+    Ok(out)
+}
+
 impl Agent {
     fn poll(&mut self, invite: &str, event: &Value) -> Result<Reply> {
         let c = &self.cfg;
@@ -264,17 +298,18 @@ impl Agent {
             return Err(BAD_ROUTE);
         }
         let nonce = URL.encode(random::<24>()?);
-        let near = self
-            .phone
-            .as_ref()
-            .and_then(|d| route_to(d.lan, false))
-            .is_some_and(|(own, _)| own != ip);
-        let saved = self.phone.as_ref().map_or("unknown", |d| {
-            device::dashboard_record(&d.name, d.ip, false)
-        });
+        let mut phones = json!({});
+        for (id, d) in &self.phones {
+            let near = route_to(d.lan, false).is_some_and(|(own, _)| own != ip);
+            let saved = device::dashboard_record(&d.name, d.ip, false);
+            phones[id] = json!({"near":near,"saved":saved,"lan":d.lan,"ip":d.ip});
+        }
+        // Keep the original fields for a coordinator that predates named profiles.
+        let near = phones["ios"]["near"] == true;
+        let saved = phones["ios"]["saved"].as_str().unwrap_or("unknown");
         let body=json!({"name":c.name,"ip":c.ip,"public":B64.encode(self.signing.verifying_key().as_bytes()),
         "interface":iface,"platform":std::env::consts::OS,"arch":std::env::consts::ARCH,"revision":REV,
-        "nonce":nonce,"at":now(),"invite":invite,"near":near,"saved":saved,"canReplace":true,"canLocal":true,"canForward":true,"canInstall":platform_tools::supported(),"wrap":public(&self.wrapping)?,
+        "nonce":nonce,"at":now(),"invite":invite,"phones":phones,"near":near,"saved":saved,"canReplace":true,"canLocal":true,"canForward":true,"canInstall":platform_tools::supported(),"wrap":public(&self.wrapping)?,
         "adb":adb_path(false).is_some(),"event":event}).to_string();
         let sig = B64.encode(
             self.signing
@@ -300,7 +335,9 @@ impl Agent {
             &c.key,
             &nonce,
         )?;
-        self.phone = Some(reply.device.clone());
+        if reply.state == "approved" {
+            self.phones = checked_profiles(&reply.device, &reply.phones)?;
+        }
         Ok(reply)
     }
 }
@@ -575,12 +612,32 @@ fn consume(dir: &Path, id: &str) -> Result<()> {
     let file = device::own_file(&dir.join(format!("spent-{id}"))).map_err(|_| INVALID)?;
     file.sync_all().map_err(|_| STORAGE)
 }
+// Bind each Apple job to the named phone in the same authenticated reply.
+// Older servers omit deviceId and can only dispatch the original iPhone.
+fn check_job_target(phones: &BTreeMap<String, Phone>, job: &Value) -> Result<()> {
+    if matches!(
+        field(job, "action")?,
+        "install-adb" | "android" | "reconnect"
+    ) {
+        return Ok(());
+    }
+    let id = match job.get("deviceId") {
+        None => "ios",
+        Some(value) => value.as_str().ok_or(INVALID)?,
+    };
+    let phone = phones.get(id).ok_or(INVALID)?;
+    if job["device"] != json!(phone) {
+        return Err(INVALID);
+    }
+    Ok(())
+}
 fn launch(dir: &Path, worker: &mut Agent, job: &Value) -> Result<Running> {
     let id = field(job, "id")?.to_owned();
     let left = job["until"].as_u64().ok_or(INVALID)?.saturating_sub(now());
     if !(1..=45000).contains(&left) {
         return Err(INVALID);
     }
+    check_job_target(&worker.phones, job)?;
     consume(dir, &id)?;
     let mut pin = None;
     if job["action"] == "android" {
@@ -880,7 +937,7 @@ fn enroll(dir: &Path, bootstrap: Bootstrap, mut screen: Screen, joining: bool) -
     let mut agent = Agent {
         cfg: config,
         signing: zerotier::secret(&key).map_err(|_| STORAGE)?,
-        phone: None,
+        phones: BTreeMap::new(),
         wrapping: ephemeral()?,
     };
     let request = format!("code-v1:{}", URL.encode(random::<24>()?));
@@ -1001,7 +1058,7 @@ fn operation(action: Action) -> Result<()> {
             let mut agent = Agent {
                 cfg: inv.config,
                 signing,
-                phone: None,
+                phones: BTreeMap::new(),
                 wrapping: ephemeral()?,
             };
             while now() < inv.until {
@@ -1055,9 +1112,11 @@ fn run_worker(dir: &Path, mut screen: Screen) -> Result<()> {
     let agent = Agent {
         cfg: cfg_at(dir)?,
         signing: zerotier::secret(&key).map_err(|_| STORAGE)?,
-        phone: None,
+        phones: BTreeMap::new(),
         wrapping: ephemeral()?,
     };
+    #[cfg(target_os = "macos")]
+    firewall::on_start();
     supervise(dir, agent, || screen.connected())
 }
 
@@ -1074,6 +1133,47 @@ pub fn run(action: Action) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_phone_catalog_and_dispatch_are_bound_to_each_other() {
+        let primary = Phone {
+            name: "iphone".into(),
+            ip: "10.77.0.4".parse().unwrap(),
+            lan: "192.168.22.3".parse().unwrap(),
+        };
+        let id = "ios-0123456789abcdef";
+        let other = Phone {
+            name: id.into(),
+            ip: "10.77.0.9".parse().unwrap(),
+            lan: "192.168.22.9".parse().unwrap(),
+        };
+        let catalog = |d: Phone| checked_profiles(&primary, &BTreeMap::from([(d.name.clone(), d)]));
+        let phones = catalog(other.clone()).unwrap();
+        let mut job = json!({"action":"test","device":primary});
+        check_job_target(&phones, &job).unwrap();
+        job["device"] = json!(other);
+        assert!(check_job_target(&phones, &job).is_err());
+        job["deviceId"] = json!(id);
+        check_job_target(&phones, &job).unwrap();
+        job["device"]["lan"] = json!(primary.lan);
+        assert!(check_job_target(&phones, &job).is_err());
+        for key in ["../phone", "ios-ABCDEF0123456789", "ios", "ios-bad"] {
+            assert!(catalog(Phone {
+                name: key.into(),
+                ..other.clone()
+            })
+            .is_err());
+        }
+        assert!(catalog(Phone {
+            ip: primary.ip,
+            ..other.clone()
+        })
+        .is_err());
+        assert!(catalog(Phone {
+            lan: primary.lan,
+            ..other
+        })
+        .is_err());
+    }
     #[test]
     fn join_origin_and_discovery_are_strict() {
         assert_eq!(

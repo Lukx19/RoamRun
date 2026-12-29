@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>RoamRun · Pairing walkthrough</title>
+<style>
+:root{color-scheme:dark;--text:#f7f8ff;--muted:#b9c1d5;--line:#ffffff1a;--blue:#85c1ff;--ok:#70e1bc;--surface:#292d39;font:15px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 92% 10%,#a78da9,transparent 58%),radial-gradient(ellipse at 12% 90%,#8672a7,transparent 54%),linear-gradient(130deg,#23529b,#454b91 55%,#283e8b);color:var(--text);padding:clamp(16px,5vh,64px) 4vw}
+nav,.window{max-width:1020px;margin:auto}
+nav,header,.row,.actions,.device,.select,.flex{display:flex;align-items:center;gap:12px}
+nav,header,.row,.select{justify-content:space-between}
+nav{flex-wrap:wrap;margin-bottom:12px;font-size:13px;font-weight:600;background:#181b2da6;border-radius:14px;padding:8px 16px}
+nav label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.window{display:grid;grid-template-columns:224px minmax(0,1fr);background:#1d202a;border:1px solid #ffffff38;border-radius:23px;box-shadow:0 23px 65px #1a18385c;min-height:625px;overflow:hidden}
+aside{background:linear-gradient(170deg,#282e44,#212539);padding:24px 14px;border-right:1px solid var(--line)}
+.brand{font-size:21px;font-weight:700;letter-spacing:-.7px;margin:0 10px 34px}
+svg{width:21px;height:21px;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(24px,3vw,31px);letter-spacing:-.8px;line-height:1.2}
+h2{font-size:12px;font-weight:600;color:var(--muted);margin:23px 12px 8px}
+p{color:var(--muted);max-width:57ch;margin-top:8px}
+button,select{font:inherit;font-weight:550;cursor:pointer;background:#ffffff0d;border:1px solid var(--line);border-radius:11px;color:inherit;padding:10px 15px;min-height:42px}
+button:disabled{opacity:.55;cursor:default}
+button:enabled:hover,select:hover{background:#ffffff1c}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+select{max-width:100%;background:#272c3e;padding:6px 10px;min-height:35px}
+.primary,.primary:hover{background:#136bdc;border-color:#408afe;color:white}
+.primary:hover{background:#1679f6}
+.quiet,.side{background:transparent;border-color:transparent;color:var(--blue)}
+.side{display:flex;align-items:center;width:100%;gap:10px;text-align:left;color:inherit;padding:10px 12px}
+.side[aria-current=true]{background:#136bdc}
+.side:last-child{color:var(--blue)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);margin-left:auto}
+.dot.off{background:#9399af}
+article{min-width:0}
+header{height:74px;padding:0 30px;border-bottom:1px solid var(--line);font-size:14px;font-weight:600}
+.online{font-size:13px;display:flex;gap:8px;align-items:center;color:var(--ok)}
+main{max-width:670px;margin:auto;padding:36px 36px 42px;outline:none!important}
+.device{margin-bottom:20px;gap:15px}
+.glyph{background:#283c58;color:var(--blue);border-radius:17px;width:62px;height:62px;display:grid;place-items:center;flex:none}
+.glyph svg{width:34px;height:34px}
+small,.step{color:var(--muted);font-size:13px}
+.step{font-weight:600;color:var(--blue);margin-bottom:12px;letter-spacing:.2px}
+.steps{display:flex;gap:6px;margin:0 0 23px}
+.steps i{height:4px;background:#ffffff18;border-radius:6px;flex:1}
+.steps i.on{background:#58a3ff}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:15px;margin-top:22px;overflow:hidden}
+.row,.select{padding:14px 18px;font-size:14px;min-height:57px;flex-wrap:wrap}
+.row+.row,.select+.row{border-top:1px solid var(--line)}
+.row span,.select span{color:var(--muted)}
+.row strong{text-align:right;font-size:14px}
+.message{margin:20px 0 0;padding:16px 18px;background:#223447;border-radius:13px;color:#c3e2ff}
+.warn{background:#3e342a;color:#ffdaa4}
+.good{color:var(--ok)}
+.actions{flex-wrap:wrap;margin-top:24px}
+.actions button{min-height:46px}
+ol{padding-left:22px;margin:22px 0 12px}
+li{padding:4px 0 5px 5px}
+li::marker{font-weight:700;color:var(--blue)}
+.demo{font-size:12px;color:var(--muted);margin-top:22px}
+code{font:600 19px/1.5 ui-monospace,monospace;letter-spacing:1px}
+@media(max-width:730px){
+body{padding:10px}.window{display:block;border-radius:17px;min-height:0}aside{padding:9px;display:flex;border-right:0;align-items:center;gap:4px}aside h2,.brand,.pc{display:none}.side{justify-content:center;flex:1;padding:8px 4px;gap:5px;font-size:13px}header{font-size:13px;height:54px;padding:0 16px}main{padding:22px 17px 30px}.device{gap:10px}.device .glyph{display:none}.glyph{width:46px;height:46px;border-radius:12px}.glyph svg{width:26px;height:26px}.actions{gap:7px}.actions button{width:100%}.row,.select{padding:12px;gap:6px}.row strong{max-width:100%;text-align:left}nav{gap:6px;margin-bottom:8px;padding:10px 12px}nav label,nav select{width:100%}nav label{gap:5px}.side svg{width:17px}small,.online{font-size:12px}}
+</style>
+<nav aria-label="Prototype controls"><span>Offline preview · Sample data only</span><label>Try a scenario<select id="scenario">
+<option value="saved">iPhone · Paired</option><option value="local">iPhone · Same Wi-Fi</option>
+<option value="remote">iPhone · Remote computer</option><option value="blocked">iPhone · Mac firewall</option>
+<option value="missing">iPhone · No nearby computer</option><option value="failed">iPhone · Connection failed</option>
+<option value="review">iPhone · Pairing uncertain</option><option value="locked">iPhone · Locked record</option>
+<option value="android">Android · New phone</option><option value="reconnect">Android · Reconnect</option>
+<option value="empty">No computers enrolled</option><option value="offline">Computer offline</option></select></label></nav>
+<div class="window"><aside id="side"></aside><article>
+<header><span id="title"></span><span class="online"><i class="dot"></i> Server online</span></header>
+<main id="card" tabindex="-1" aria-live="polite"></main>
+</article></div>
+<script>
+const el = id => document.getElementById(id)
+const shapes = {
+ phone:'<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/>',
+ android:'<path d="M3 16a9 9 0 0 1 18 0H3ZM7 8 5 5m12 3 2-3M8 12h.2M16 12h.2"/>',
+ pc:'<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M9 21h6m-3 0v-4"/>',
+ mac:'<path d="M4 17V6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v11M2 18h20l-1 1H3Z"/>',
+ plus:'<path d="M5 12h14M12 5v14"/>',
+ ok:'<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>'
+}
+const icon = name => '<svg aria-hidden="true" viewBox="0 0 24 24">'+shapes[name]+'</svg>'
+const btn = (label,next,cls='primary') => '<button class="'+cls+'" data-to="'+next+'">'+label+'</button>'
+const alt = (label,next) => btn(label,next,'')
+const link = (label,next) => btn(label,next,'quiet')
+const side = (label,image,target,selected=false,extra='') => '<button class="side '+(extra?'pc':'')+'" aria-current="'+selected+'" data-to="'+target+'">'+icon(image)+label+extra+'</button>'
+const row = (title,value) => '<div class="row"><span>'+title+'</span><strong>'+value+'</strong></div>'
+const panel = content => '<section class="panel">'+content+'</section>'
+const note = (text,warn=false) => '<div class="message '+(warn?'warn':'')+'">'+text+'</div>'
+const list = (...lines) => '<ol>'+lines.map(s=>'<li>'+s+'</li>').join('')+'</ol>'
+const green = s => '<b class="good">'+s+'</b>'
+let pc, droid, saved, scenario, route, current, tested, setup, installed, active
+function start(name) {
+ active=false
+ scenario=name
+ el('scenario').value=name
+ pc=name==='local'?'Mac Air':'Desktop'
+ droid=['android','reconnect'].includes(name)
+ saved=['saved','failed','review','reconnect'].includes(name)
+ installed=name==='reconnect'
+ route='Same Wi-Fi'
+ tested=false
+ setup=false
+ render(({local:'prepare',remote:'prepare',android:'androidSetup',reconnect:'androidAddress'})[name]||name)
+}
+function render(page) {
+ if(page==="ready")active=true
+ if(!["ready","blocked","code","digits"].includes(page))active=false
+ current=page
+ const local=pc==='Mac Air', phone=droid?'Android':'iPhone'
+ const dot='<i class="dot"></i>', empty=scenario==='empty'
+ el('side').innerHTML='<div class="brand">RoamRun</div><h2>Devices</h2>'+
+   side('iPhone','phone','ios',!droid&&!setup)+side('Android','android','android',droid&&!setup)+
+   '<h2>Computers</h2>'+(empty?'':side('Desktop','pc','desktop',false,scenario==='offline'?'<i class="dot off"></i>':dot)+side('Mac Air','mac','mac',false,dot))+
+   side('Add PC','plus','add',setup)
+ for(const b of document.querySelectorAll('aside button'))b.disabled=active||page==='review'
+ el('title').textContent=setup||empty?'Computers':phone+'   /   '+pc
+ const picker='<label class="select"><span>Save pairing on</span><select id="owner">'+['Desktop','Mac Air'].map(n=>'<option '+(n===pc?'selected':'')+'>'+n+'</option>').join('')+'</select></label>'
+ const path=local?'Direct Wi-Fi':'VPN'
+ const home=saved?'saved':'prepare'
+ const end=link('End attempt','cancel')
+ const prepare=saved?'reviewReplace':'prepare'
+ function card(title,desc,body,actions,num=0,total=4){
+  const progress=num?'<div class="step">Step '+num+' of '+total+'</div><div class="steps">'+Array.from({length:total},(_,i)=>'<i class="'+(i<num?'on':'')+'"></i>').join('')+'</div>':''
+  el('card').innerHTML=progress+'<div class="device"><div class="glyph">'+icon(setup||empty?'pc':page==='verified'?'ok':droid?'android':'phone')+'</div><div><h1>'+title+'</h1><p>'+desc+'</p></div></div>'+
+  body+'<div class="actions">'+actions+'</div><p class="demo">Simulation only. No devices, credentials or network requests.</p>'
+  el('card').focus({preventScroll:true})
+ }
+ switch(page){
+ case 'saved':
+  card('iPhone is paired','The pairing is saved on '+pc+'. Check the connection whenever you need it.',
+   panel(row('Paired computer',pc)+row('Connection method',path)+row('Last test',tested?green('Successful just now'):'No recent result'))+
+   (local?'':note('Mac Air helped with setup. Desktop can now connect directly over the VPN.')),
+   btn('Test connection','verified')+link('Pair again…','reviewReplace'))
+  break
+ case 'reviewReplace':
+  card('Pair again with '+pc+'?','Use this if the phone forgot this computer or you need to renew trust.',
+   note('The computer keeps a backup and saves the new pairing only after verification. The iPhone may stop trusting the old pairing.',true),
+   btn('Continue to setup','prepare')+alt('Keep current pairing','saved'))
+  break
+ case 'prepare':
+  card('Choose a computer','Choose where to save the iPhone pairing. This computer connects directly after setup.',
+   panel((saved?row('Save pairing on',pc):picker)+row('On the iPhone’s Wi-Fi',local?'Mac Air':'Mac Air · helps once')+row('After setup',path))+
+   note(local?'Mac Air and the iPhone can pair directly.':'Mac Air helps the iPhone find Desktop and forwards the connection during setup only.'),
+   btn('Check setup','checks')+(saved?link('Cancel','saved'):''),1)
+  break
+ case 'checks':
+  card('Check the nearby Mac','Confirm the iPhone’s Wi-Fi address and allow incoming connections for the current worker.',
+    panel(row('iPhone Wi-Fi address','192.0.2.20 · sample')+row('Mac Air',green('Worker online'))+row('Wi-Fi route',green('Available'))+row('Incoming connections','Confirm on the Mac'))+
+    note('Keep this tab visible on another screen. A PIN can only appear here.'),
+    btn(saved?'Start pairing again':'Start pairing','ready')+alt('Mac firewall help','blocked')+link('Back','prepare'),2)
+  break
+ case 'ready':
+  card('Select '+pc+' on the iPhone','Waiting for the phone to connect.',
+   list('Unlock the iPhone.','Open <b>Settings → Privacy &amp; Security → Developer Mode</b>.','Select <b>'+pc+'</b>. Enter your usual unlock passcode only on the iPhone if asked.'),
+   btn('Simulate phone contact','code')+alt('No code appeared','blocked')+end,3)
+  break
+ case 'code':
+  card('Your pairing code is ready','Show it once in this tab, then enter it on the iPhone.',note('Keep this page visible. Switching tabs hides the code.'),btn('Show code once','digits')+end,3)
+  break
+ case 'digits':
+  card('Enter the code on the iPhone','This is separate from the phone’s unlock passcode.',panel(row('Example only','<code>••• •••</code>')),btn('Simulate verification','verified')+link('Connection lost','review'),4)
+  break
+ case 'verified':
+  card('Connection verified',pc+' connected directly to the '+phone+'.',
+   panel(row('Computer',pc)+row('Tested over',droid?route:path)+row('Result',green('Successful just now'))),btn('Done','finish'))
+  break
+ case 'failed':
+  card('Connection test failed','The saved pairing is still on '+pc+'.',list('Unlock the iPhone.','Check that both devices are connected to the VPN.','Try the connection again before changing the pairing.'),btn('Test again','verified')+link('Pair again…','reviewReplace'))
+  break
+ case 'blocked':
+  card('Check incoming connections','If you selected the computer but no PIN appeared, check the Mac first.',
+   list('Check for a macOS permission prompt on Mac Air.','Open <b>System Settings → Network → Firewall → Options</b>.','Allow incoming connections for the running <b>roamrunctl</b>. An older copy may have a separate rule.')+
+   note('A working Wi-Fi route alone cannot confirm firewall permission.'),active?btn('Continue waiting','ready')+end:btn('Back to setup checks','checks'))
+  break
+ case 'missing':
+  card('A nearby computer is needed','No worker currently has a route to the iPhone’s Wi-Fi address.',list('Confirm the phone’s current Wi-Fi address.','Start the worker on a Mac or PC on that Wi-Fi.'),btn('Check again','prepare')+alt('Add computer','add'))
+  break
+ case 'review':
+  card('Was the pairing saved?','The connection ended after a code may have been used.',
+   note('Check the phone and computer before making another attempt. The phone may have accepted the pairing.',true),btn('I checked both devices',saved?'saved':'prepare'))
+  break
+ case 'locked':
+  card('Unlock the saved pairing','This record needs attention on '+pc+'.',note('Resolve the local passphrase or record conflict there. The dashboard will keep the file intact.'),btn('Check again','saved'))
+  break
+ case 'offline':
+  card(pc+' is offline','Open RoamRun on that computer and start Dashboard Worker.',note('Check VPN access. Your computer is already enrolled.'),btn('Check again','prepare'))
+  break
+ case 'empty':
+  card('Add your first computer','A computer running RoamRun keeps your phone pairing.',note('Have the computer with you. You only need to add it once.'),btn('Add computer','add'))
+  break
+ case 'add':
+  card('Add a computer','Use the worker PIN or QR. The phone pairing code comes later.',list('Open Dashboard Worker and join your trusted dashboard.','Scan the QR or enter the six-digit worker PIN here.'),btn('Preview PIN review','approve')+link('Get installer','installer'),1,2)
+  break
+ case 'installer':
+  card('Get RoamRun','Choose the installer for the computer you want to add.',panel(row('Windows','x64')+row('Mac','Apple silicon or Intel')),btn('Back to enrollment','add'))
+  break
+ case 'approve':
+  card('Approve this computer?','Compare the fingerprint with the worker screen.',panel(row('Computer','Desktop')+row('System','Windows')+row('Fingerprint','Sample only')),btn('Approve computer','enrolled')+alt('Use another PIN','add'),2,2)
+  break
+ case 'androidSetup':
+  card('Prepare Android','Choose the computer that will use wireless debugging.',panel(picker+row('Android tools',installed?green('Available'):'Setup needed'))+
+  (installed?'':note('If ADB is missing, review Google’s terms and approve the official download on this computer.')),
+  btn(installed?'Continue':'Simulate approved install','toolsDone'),1,3)
+  break
+ case 'androidPartial':
+  card('Android accepted the code','The connection still needs to be verified.',note('Close the pairing sheet and check the connection port on the main Wireless debugging screen. You can reconnect without entering a new code.'),btn('Check connection port','reconnect'))
+  break
+ case 'androidAddress':
+  card(tested?'Android is paired':saved?'Reconnect Android':'Find the connection port','Open Developer options → Wireless debugging. Use the address and port on the main screen.',
+   panel('<label class="select"><span>Connection</span><select id="route"><option>Same Wi-Fi</option><option>VPN · experimental</option></select></label>'+row('Phone address','192.0.2.30 · sample')+row('Connection port','31001 · sample'))+
+   note('Over VPN, use the phone’s VPN address. Some phones only accept Wi-Fi.'),
+   btn(saved?'Reconnect':'Continue',saved?'verified':'androidCode')+(saved?link('Pair again…','androidCode'):''),saved?0:2,3)
+  el('route').value=route
+  break
+ case 'androidCode':
+  card('Open the pairing sheet','On Android choose Pair device with pairing code. Leave it open.',panel(row('Pairing port','32002 · sample')+row('Phone pairing code','••• •••'))+note('This port is different from the connection port. The phone provides this code.'),btn('Simulate pairing','verified')+alt('Connection failed','androidPartial')+link('Back','androidAddress'),3,3)
+  break
+ }
+}
+el('scenario').onchange=e=>start(e.target.value)
+el('card').onchange=e=>{
+ if(e.target.id==='owner'){pc=e.target.value;render(current)}
+ if(e.target.id==='route')route=e.target.value
+}
+document.addEventListener('click',e=>{
+ const to=e.target.closest('button')?.dataset.to
+ if(!to)return
+ if(to==='ios'||to==='desktop')return start('saved')
+ if(to==='mac')return start('local')
+ if(to==='android')return start('android')
+ if(to==='reconnect'){saved=true;return render('androidAddress')}
+ if(to==='enrolled')return start('remote')
+ if(to==='finish'){tested=true;saved=true;return render(droid?'androidAddress':'saved')}
+ if(to==='toolsDone'){installed=true;return render('androidAddress')}
+ if(to==='add')setup=true
+ if(to==='cancel')return render(saved?'saved':'prepare')
+ render(to)
+})
+start('saved')
+</script>
+</html>

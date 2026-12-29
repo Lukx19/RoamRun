@@ -124,7 +124,12 @@ impl Lab {
         } else {
             json!({"ip":"0.0.0.0","lan":"0.0.0.0","name":"none"})
         };
-        let body=json!({"at":t,"name":name,"state":state,"pin":pin,"nonce":nonce,"active":active,"launch":launch,"device":device}).to_string();
+        let phones = if state == "approved" {
+            json!(self.store.db.iphones)
+        } else {
+            json!({})
+        };
+        let body=json!({"phones":phones,"at":t,"name":name,"state":state,"pin":pin,"nonce":nonce,"active":active,"launch":launch,"device":device}).to_string();
         let sig = self
             .store
             .signer
@@ -161,7 +166,7 @@ pub async fn accept(mut s: TcpStream, ip: Ipv4Addr, state: State) -> Res<()> {
     let (name, relay, round) = {
         let mut lab = state.lock().unwrap();
         lab.sweep(now());
-        if lab.policy.device.ip == ip {
+        if lab.active().is_some_and(|a| a.phone_ip == Some(ip)) {
             let a = lab
                 .current
                 .as_mut()
